@@ -57,7 +57,8 @@ hyperflare_86kd/
 ├── docs/
 │   ├── 01-research-and-vram-audit.md          # 调研报告、84G 逐字节显存核账、PR/Issue 风险清单
 │   ├── 02-ram-kv-offload-plan.md              # 4+4 NUMA 本地内存 KV 卸载方案（借鉴 XTier NVMe 方案与 mem_guard）
-│   └── 03-cutover-and-verification-runbook.md # 停机窗口导出、上线集成、验收门禁与 5 分钟回滚手册
+│   ├── 03-cutover-and-verification-runbook.md # 停机窗口导出、上线集成、验收门禁与 5 分钟回滚手册
+│   └── 04-tp8-pex89144-roadmap-and-n64-padding-plan.md # 后续演进：双 PEX89144 自改 TP8（288→320）方案与速度/KV 预估
 ├── hyperflare_86kd/
 │   ├── cli.py                                 # `ignition-86kd` 独立 CLI（零修改复用上游 ignition）
 │   ├── recipe.py                              # 84G 专属 `deepseek41_86kd` Recipe（保留 Vision+DSpark、解锁 T->0）
@@ -262,3 +263,25 @@ pytest -v
 ```
 
 停机窗口导出与上线步骤见 [`docs/03-cutover-and-verification-runbook.md`](docs/03-cutover-and-verification-runbook.md)。
+
+---
+
+## 八、后续演进：双 PEX89144（`x32 平衡 + x32 fabric`）自改 TP8 方案与预估
+
+> 完整源码审计、SM120 `k64` 硬件拍数证明、显存逐字节核账与到货验收清单见 [`docs/04-tp8-pex89144-roadmap-and-n64-padding-plan.md`](docs/04-tp8-pex89144-roadmap-and-n64-padding-plan.md)。
+
+上游 `hyperflare-recipes` 目前将 `deepseek41` 限制在 `TP3 / TP4 / TP6`，核心原因在于 `moe_intermediate_size = 2304` 切到 TP8 后为 **`288`**（`288 % 128 == 32`），默认会被 FlashInfer `b12x` 自动补零到 `384`（多占 `+33.3%` 权重与算力）。
+
+经源码逐行审计，FlashInfer `b12x` 通信层已原生支持 `world_size=8`，模型其余维度均完美整除 8（`o_groups=8` 每卡刚好 1 组），且**无需手写任何 CUDA/CuTe 内核**——只需在 `weights.py` 加载专家切片时将 `288` 尾部补零至 **`320`（`320 % 128 == 64`）**，即可数学 100% 比特无损地直接命中现成高速 **`w4a8_n64_repacked`** 内核，并已达到 Blackwell SM120 `k64` Tensor Core 的物理最小拍数下限（`ceil(288/64) = 5` 拍 = `320/64`）。
+
+在搭载 **双 AMD EPYC Genoa/Turin（24 通道 DDR5）+ 双 Broadcom PEX89144（`x32 平衡 + x32 fabric`，同组 `PIX` / 跨组 `x32` 128 GB/s 直连）** 的 8 卡机上，自改 TP8 相对现役无 Switch 4+4 的预估收益如下（以下为理论预估，待新机到货实测回填）：
+
+| 维度（DeepSeek-V4.1-Flash） | 现役无 Switch 4+4（实测） | 新机 PEX89144 4+4（预估） | 新机 TP8 · 默认 `384`（预估） | 新机 TP8 · `288→320`（推荐预估） |
+|---|---:|---:|---:|---:|
+| **C=1 单流 Decode（8K–16K，84G 卡）** | `468 – 476 tok/s` | `~500 – 535 tok/s` | `~530 – 600 tok/s` | **`~570 – 650 tok/s`**（96G 卡可探 `700`） |
+| **C=1 单流冷 Prefill（0 缓存）** | `25K – 28K tok/s` | `~27K – 30K tok/s` | `~42K – 50K tok/s` | **`~45K – 54K tok/s`**（256K 首字 ~5s） |
+| **C=8 中并发总 Decode** | `1,530 – 1,631` | `~1,700 – 1,850` | `~1,700 – 2,000` | **`~1,850 – 2,200`** |
+| **C=32 满并发总 Decode** | `2,788 – 3,152` | **`~3,200 – 3,550`** | `~2,800 – 3,300` | `~3,100 – 3,550` |
+| **纯 GPU 显存 KV（8×84GB 6000D）** | `19.31M`（分 2 份各 `9.66M`） | `19.31M`（分 2 份） | `33M – 35M` 统一共享 | **`42M – 44M` 统一共享**（单会话 **4.4×**） |
+| **纯 GPU 显存 KV（8×96GB 6000）** | — | `~47M`（分 2 份各 `~23.5M`） | `47M – 50M` 统一共享 | **`56M – 59M` 统一共享**（单会话 **6.0×**） |
+| **1 TiB 主机内存 KV 卸载** | `400 GiB`（2×200G 分隔） | `400 GiB`（2×200G） | `550–640 GiB` 单池（`~75–85M`） | **`550–640 GiB` 单池（`~75–85M` 零重复）** |
