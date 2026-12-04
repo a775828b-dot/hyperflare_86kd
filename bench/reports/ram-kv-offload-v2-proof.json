@@ -1,0 +1,377 @@
+{
+  "timestamp_utc": "2026-12-03T23:29:00Z",
+  "base_url": "http://127.0.0.1:8000/v1",
+  "model": "DeepSeek-V4.1-Flash-1017",
+  "mem_start": {
+    "mem_avail_gib": 223.17,
+    "swap_used_mib": 56.0,
+    "flare_procs": [
+      {
+        "pid": 518281,
+        "rss_gib": 374.56
+      },
+      {
+        "pid": 518282,
+        "rss_gib": 374.46
+      }
+    ]
+  },
+  "ram_kv_offload": {
+    "target_port": 30001,
+    "gpu_kv_capacity_assumed": 9655552,
+    "evict_tokens_sent": 12146022,
+    "evict_prompts_ok": "93/93",
+    "evict_wall_s": 434.37,
+    "cold_prefill": {
+      "prompt_tokens": 130855,
+      "cached_tokens": 1,
+      "ttft_s": 4.7273
+    },
+    "gpu_warm_hit": {
+      "prompt_tokens": 130866,
+      "cached_tokens": 130858,
+      "ttft_s": 0.076
+    },
+    "ram_restore_after_gpu_eviction": {
+      "prompt_tokens": 130880,
+      "cached_tokens": 130853,
+      "ttft_s": 0.1151,
+      "speedup_vs_cold": 41.07,
+      "needle_exact_match": true,
+      "dram_restores_delta": 1,
+      "dram_bytes_in_delta": 477880320,
+      "sample": "RAM-KV-PROOF-C596BFD0"
+    },
+    "swap_delta_mib": 0.0,
+    "mem_before": {
+      "mem_avail_gib": 223.17,
+      "swap_used_mib": 56.0,
+      "flare_procs": [
+        {
+          "pid": 518281,
+          "rss_gib": 374.56
+        },
+        {
+          "pid": 518282,
+          "rss_gib": 374.46
+        }
+      ]
+    },
+    "mem_after": {
+      "mem_avail_gib": 223.18,
+      "swap_used_mib": 56.0,
+      "flare_procs": [
+        {
+          "pid": 518281,
+          "rss_gib": 374.79
+        },
+        {
+          "pid": 518282,
+          "rss_gib": 374.46
+        }
+      ]
+    },
+    "metric_deltas": {
+      "flare_host_cache_restores_total{tier=\"dram\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_root_records_total{tier=\"dram\",reason=\"first\"}": {
+        "before": 248.0,
+        "after": 248.0,
+        "delta": 0.0
+      },
+      "flare_host_cache_root_pages_total{tier=\"dram\",reason=\"first\"}": {
+        "before": 1675.0,
+        "after": 1675.0,
+        "delta": 0.0
+      },
+      "flare_host_cache_per_rank_records_total{tier=\"dram\"}": {
+        "before": 1831.0,
+        "after": 2019.0,
+        "delta": 188.0
+      },
+      "flare_host_cache_lookup_outcomes_total{reason=\"no_match\"}": {
+        "before": 813.0,
+        "after": 908.0,
+        "delta": 95.0
+      },
+      "flare_host_cache_lookup_outcomes_total{reason=\"admitted\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_store_reasons_total{reason=\"present\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_missing_tokens_bucket{le=\"262144\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_missing_tokens_bucket{le=\"+Inf\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_missing_tokens_count": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_missing_tokens_sum": {
+        "before": 0.0,
+        "after": 130852.0,
+        "delta": 130852.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"100000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"1000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"10000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"100000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"+Inf\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_count": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_sum": {
+        "before": 0.0,
+        "after": 28237824.0,
+        "delta": 28237824.0
+      },
+      "flare_host_cache_estimated_prefill_ns_bucket{le=\"100000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_prefill_ns_bucket{le=\"+Inf\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_prefill_ns_count": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_prefill_ns_sum": {
+        "before": 0.0,
+        "after": 11310629321.0,
+        "delta": 11310629321.0
+      },
+      "flare_cache_lookups_total": {
+        "before": 1168.0,
+        "after": 1264.0,
+        "delta": 96.0
+      },
+      "flare_cache_hits_total": {
+        "before": 920.0,
+        "after": 1016.0,
+        "delta": 96.0
+      },
+      "flare_cache_reused_tokens_total": {
+        "before": 21312139.0,
+        "after": 21443092.0,
+        "delta": 130953.0
+      },
+      "flare_snapshot_evictions_total": {
+        "before": 1708.0,
+        "after": 2546.0,
+        "delta": 838.0
+      },
+      "flare_host_cache_lookups_total": {
+        "before": 813.0,
+        "after": 909.0,
+        "delta": 96.0
+      },
+      "flare_host_cache_hits_total": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_reused_tokens_total": {
+        "before": 0.0,
+        "after": 130852.0,
+        "delta": 130852.0
+      },
+      "flare_host_cache_stored_total": {
+        "before": 1831.0,
+        "after": 2019.0,
+        "delta": 188.0
+      },
+      "flare_host_cache_store_skipped_total": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_fetched_total": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_bytes_out_total": {
+        "before": 115378631680.0,
+        "after": 160238976000.0,
+        "delta": 44860344320.0
+      },
+      "flare_host_cache_bytes_in_total": {
+        "before": 0.0,
+        "after": 477880320.0,
+        "delta": 477880320.0
+      },
+      "flare_cache_misses_total": {
+        "before": 248.0,
+        "after": 248.0,
+        "delta": 0.0
+      },
+      "flare_graph_launches_total{kind=\"restore\"}": {
+        "before": 771.0,
+        "after": 856.0,
+        "delta": 85.0
+      },
+      "flare_free_kv_pages": {
+        "before": 1090.0,
+        "after": 1766.0,
+        "delta": 676.0
+      },
+      "flare_cached_checkpoints": {
+        "before": 766.0,
+        "after": 119.0,
+        "delta": -647.0
+      },
+      "flare_cached_kv_pages": {
+        "before": 8471.0,
+        "after": 61202.0,
+        "delta": 52731.0
+      },
+      "flare_host_cache_slots_in_use": {
+        "before": 249229.0,
+        "after": 347319.0,
+        "delta": 98090.0
+      },
+      "flare_host_cache_slots_total": {
+        "before": 348403.0,
+        "after": 348403.0,
+        "delta": 0.0
+      },
+      "flare_host_cache_intake_slots": {
+        "before": 864.0,
+        "after": 864.0,
+        "delta": 0.0
+      },
+      "flare_host_cache_memory_records": {
+        "before": 1831.0,
+        "after": 2019.0,
+        "delta": 188.0
+      },
+      "flare_host_cache_memory_bytes": {
+        "before": 134751141888.0,
+        "after": 187785658368.0,
+        "delta": 53034516480.0
+      },
+      "flare_host_cache_outbound_bytes_per_second": {
+        "before": 20000000000.0,
+        "after": 12328611569.0,
+        "delta": -7671388431.0
+      },
+      "flare_host_cache_inbound_bytes_per_second": {
+        "before": 20000000000.0,
+        "after": 9335874608.0,
+        "delta": -10664125392.0
+      },
+      "flare_total_kv_pages": {
+        "before": 75434.0,
+        "after": 75434.0,
+        "delta": 0.0
+      },
+      "flare_kv_page_tokens": {
+        "before": 128.0,
+        "after": 128.0,
+        "delta": 0.0
+      },
+      "flare_total_kv_tokens": {
+        "before": 9655552.0,
+        "after": 9655552.0,
+        "delta": 0.0
+      },
+      "flare_free_kv_tokens": {
+        "before": 139520.0,
+        "after": 226048.0,
+        "delta": 86528.0
+      },
+      "flare_cached_kv_tokens": {
+        "before": 1084288.0,
+        "after": 7833856.0,
+        "delta": 6749568.0
+      },
+      "flare_input_cache_metadata_misses_total": {
+        "before": 1.0,
+        "after": 1.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_payload_misses_total": {
+        "before": 1.0,
+        "after": 1.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_staging_limit": {
+        "before": 21864468.0,
+        "after": 21864468.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_memory_limit": {
+        "before": 26843545600.0,
+        "after": 26843545600.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_memory_records": {
+        "before": 2.0,
+        "after": 2.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_memory_bytes": {
+        "before": 3837054.0,
+        "after": 3837054.0,
+        "delta": 0.0
+      }
+    },
+    "pass": true
+  },
+  "mem_end": {
+    "mem_avail_gib": 223.18,
+    "swap_used_mib": 56.0,
+    "flare_procs": [
+      {
+        "pid": 518281,
+        "rss_gib": 374.79
+      },
+      {
+        "pid": 518282,
+        "rss_gib": 374.46
+      }
+    ]
+  }
+}

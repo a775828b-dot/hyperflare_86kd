@@ -1,0 +1,101 @@
+diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
+index 8d3c65ba..baf8febe 100644
+--- a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
++++ b/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
+@@ -155,8 +155,7 @@ def _configs(query, device=None):
+                         active_blocks=active,
+                     )
+             continue
+-        yield CollectiveConfig(implementation=name, threads=threads, blocks=blocks)
+-        if (
++        is_plain_oneshot = (
+             query.world_size in (2, 3, 4, 6, 8, 10)
+             and query.operation == "all_reduce"
+             and call.get("stage_input")
+@@ -171,7 +170,26 @@ def _configs(query, device=None):
+                 "remote_push_full",
+                 "remote_push_rsag",
+             )
+-        ):
++        )
++        has_twoshot = (
++            "twoshot" in query.alternatives
++            or "twoshot_pairwise" in query.alternatives
++        )
++        if is_plain_oneshot and has_twoshot and int(call["size_packs"]) > 1024:
++            # For payloads > 16 KiB on non-switch PCIe, twoshot / twoshot_pairwise
++            # consistently beats oneshot by 1.6x-8.1x while oneshot grid sweeps take
++            # 10-88 ms/call and vary block counts per exact row count (breaking
++            # CollectiveGrid bucketing). Keep fixed-grid defaults so query.default
++            # stays legal and CollectiveGrid buckets cleanly across shapes.
++            if name in ("remote_push_full", "remote_push_rsag"):
++                yield CollectiveConfig(
++                    implementation=name, threads=threads, blocks=blocks
++                )
++            elif query.default.implementation == name:
++                yield query.default
++            continue
++        yield CollectiveConfig(implementation=name, threads=threads, blocks=blocks)
++        if is_plain_oneshot:
+             from .pcie_oneshot import _MAX_BLOCKS
+ 
+             max_blocks = _MAX_BLOCKS
+@@ -183,13 +201,8 @@ def _configs(query, device=None):
+             base_grids = (1, 2, 4, 8, 16, 32, _MAX_BLOCKS)
+             if max_blocks > _MAX_BLOCKS:
+                 base_grids = (*base_grids, max_blocks)
+-            units = int(call["size_packs"]) * (2 if name == "tp2_remote_push" else 1)
+             for count_threads in (32, 64, 128, 256, 512):
+-                grids = (
+-                    *base_grids,
+-                    min(max_blocks, max(1, -(-units // count_threads))),
+-                )
+-                for count_blocks in dict.fromkeys(grids):
++                for count_blocks in dict.fromkeys(base_grids):
+                     yield CollectiveConfig(
+                         implementation=name, threads=count_threads, blocks=count_blocks
+                     )
+@@ -216,23 +229,8 @@ def _configs(query, device=None):
+                         implementation=name, threads=count_threads, blocks=count_blocks
+                     )
+         elif name == "twoshot":
+-            from math import prod
+-
+-            packs = prod(call["shape"]) // 8
+-            shard = -(-packs // query.world_size)
+             for count_threads in (32, 64, 128, 256, 512):
+-                for count in dict.fromkeys(
+-                    (
+-                        1,
+-                        2,
+-                        4,
+-                        8,
+-                        16,
+-                        32,
+-                        64,
+-                        min(64, max(1, -(-shard // count_threads))),
+-                    )
+-                ):
++                for count in (1, 2, 4, 8, 16, 32, 64):
+                     yield CollectiveConfig(
+                         implementation=name, threads=count_threads, blocks=count
+                     )
+diff --git a/flashinfer/experimental/b12x/comm/pcie/_preparation.py b/flashinfer/experimental/b12x/comm/pcie/_preparation.py
+index 4f3759d9..9827035e 100644
+--- a/flashinfer/experimental/b12x/comm/pcie/_preparation.py
++++ b/flashinfer/experimental/b12x/comm/pcie/_preparation.py
+@@ -11,6 +11,14 @@ from ._tuning import PAIRWISE_THREADS, PAIRWISE_BLOCKS, PcieConfig, PcieQuery, T
+ 
+ from ._collective_tuning import CollectiveConfig
+ 
++__b12x_source_dependencies__ = (
++    "b12x.comm.pcie._oneshot_preparation",
++    "b12x.comm.pcie._dma_preparation",
++    "b12x.comm.pcie._twoshot_preparation",
++    "b12x.comm.pcie._dcp_preparation",
++    "b12x.comm.pcie._owner_preparation",
++)
++
+ 
+ _OWNER_SURFACES = frozenset(
+     (

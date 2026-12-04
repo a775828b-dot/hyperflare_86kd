@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>HyperFlare 4+4 V2 · Decode &amp; Prefill Dashboard</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+    color: var(--foreground, #eef2f8);
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    width: 100%;
+  }
+  .panel {
+    background: var(--card, #111419);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+    border-radius: var(--radius, 14px);
+    padding: 20px 22px 18px;
+  }
+  .top-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .badge-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted-foreground, #8b95a5);
+    font-weight: 500;
+  }
+  .accent-bar {
+    width: 3px;
+    height: 13px;
+    border-radius: 2px;
+    background: var(--chart-1, #5b9bff);
+    display: inline-block;
+  }
+  .ts {
+    font-size: 12px;
+    color: var(--muted-foreground, #8b95a5);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  }
+  .title-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 4px;
+  }
+  .title {
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--foreground, #f5f7fb);
+  }
+  .status {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--success, #4ade80);
+  }
+  .model-line {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--foreground, #d7dfec);
+    opacity: 0.9;
+    margin-bottom: 3px;
+  }
+  .meta-line {
+    font-size: 12px;
+    color: var(--muted-foreground, #7d8796);
+    margin-bottom: 16px;
+  }
+  .col-head {
+    display: grid;
+    grid-template-columns: 58px 1fr 156px 124px;
+    gap: 10px;
+    align-items: center;
+    padding: 0 2px 10px;
+    border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+    font-size: 11.5px;
+    color: var(--muted-foreground, #7d8796);
+    font-weight: 500;
+  }
+  .col-head .num { text-align: right; }
+  .rows {
+    display: flex;
+    flex-direction: column;
+  }
+  .row {
+    padding: 11px 2px 12px;
+    border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.06));
+  }
+  .row:last-child { border-bottom: none; }
+  .row-top {
+    display: grid;
+    grid-template-columns: 58px 1fr 156px 124px;
+    gap: 10px;
+    align-items: baseline;
+    margin-bottom: 8px;
+  }
+  .load-label {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--foreground, #f1f5fb);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    white-space: nowrap;
+  }
+  .sub-meta {
+    font-size: 12px;
+    color: var(--muted-foreground, #8a94a4);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .val-primary {
+    text-align: right;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--chart-1, #68a4ff);
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  .val-secondary {
+    text-align: right;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--foreground, #e8edf5);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .unit {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground, #8b95a5);
+    margin-left: 3px;
+  }
+  .bar-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--secondary, rgba(255, 255, 255, 0.09));
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--chart-1, #4f8ef7), var(--info, #78b4ff));
+  }
+  .foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.06));
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--muted-foreground, #7d8796);
+  }
+  @media (max-width: 560px) {
+    .col-head, .row-top { grid-template-columns: 56px 1fr 118px 94px; gap: 6px; }
+    .val-primary { font-size: 16px; }
+    .val-secondary { font-size: 14px; }
+    .sub-meta { font-size: 11px; }
+  }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <!-- Card 1: Decode -->
+  <section class="panel">
+    <div class="top-row">
+      <span class="badge-left"><span class="accent-bar"></span>Local dashboard · TF500</span>
+      <span class="ts">12/04, 08:28</span>
+    </div>
+    <div class="title-row">
+      <div class="title">Decode</div>
+      <div class="status">Completed</div>
+    </div>
+    <div class="model-line">DeepSeek-V4.1-Flash-1017 · HyperFlare 4+4 (2×TP4 · 8×RTX 6000D)</div>
+    <div class="meta-line">Code · ×1, ×2, ×4, ×8, ×16, ×32 · 1536/1280 tok · Thinking off · 8K context · 100% cache hit</div>
+
+    <div class="col-head">
+      <div>Load</div>
+      <div></div>
+      <div class="num">Aggregate throughput</div>
+      <div class="num">Per-request median</div>
+    </div>
+
+    <div class="rows">
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">×1</div>
+          <div class="sub-meta">Warm TTFT 16 ms · 1/1 successful · acc 5.31</div>
+          <div class="val-primary">475.6<span class="unit">tok/s</span></div>
+          <div class="val-secondary">475.3<span class="unit">tok/s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:15.1%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">×2</div>
+          <div class="sub-meta">Warm TTFT 20 ms · 2/2 successful · acc 4.18</div>
+          <div class="val-primary">707.8<span class="unit">tok/s</span></div>
+          <div class="val-secondary">404.1<span class="unit">tok/s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:22.5%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">×4</div>
+          <div class="sub-meta">Warm TTFT 24 ms · 4/4 successful · acc 3.19</div>
+          <div class="val-primary">1,099.3<span class="unit">tok/s</span></div>
+          <div class="val-secondary">303.3<span class="unit">tok/s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:34.9%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">×8</div>
+          <div class="sub-meta">Warm TTFT 35 ms · 8/8 successful · acc 3.07</div>
+          <div class="val-primary">1,530.4<span class="unit">tok/s</span></div>
+          <div class="val-secondary">215.1<span class="unit">tok/s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:48.6%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">×16</div>
+          <div class="sub-meta">Warm TTFT 39 ms · 16/16 successful · acc 2.79</div>
+          <div class="val-primary">2,148.6<span class="unit">tok/s</span></div>
+          <div class="val-secondary">158.2<span class="unit">tok/s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:68.2%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">×32</div>
+          <div class="sub-meta">Warm TTFT 35 ms · 32/32 successful · acc 3.25</div>
+          <div class="val-primary">3,151.8<span class="unit">tok/s</span></div>
+          <div class="val-secondary">115.2<span class="unit">tok/s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:100.0%"></div></div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <span>Full bars indicate the run's peak throughput (3,151.8 tok/s window / 3,454.6 tok/s overlap)</span>
+      <span>×1 vs Wave 4: +86.2%</span>
+    </div>
+  </section>
+
+  <!-- Card 2: Prefill -->
+  <section class="panel">
+    <div class="top-row">
+      <span class="badge-left"><span class="accent-bar"></span>本机看板 · TF500</span>
+      <span class="ts">12/04 08:48</span>
+    </div>
+    <div class="title-row">
+      <div class="title">预填充测速</div>
+      <div class="status">已完成</div>
+    </div>
+    <div class="model-line">DeepSeek-V4.1-Flash-1017 · HyperFlare 4+4 (2×TP4 · 8×RTX 6000D)</div>
+    <div class="meta-line">8K, 16K, 32K, 64K, 128K, 256K, 512K · 0 缓存冷算 · 整机 8 卡总吞吐 &amp; 单流(4卡) TTFT</div>
+
+    <div class="col-head">
+      <div>输入长度</div>
+      <div></div>
+      <div class="num">预填充速度 (8卡)</div>
+      <div class="num">单流 TTFT</div>
+    </div>
+
+    <div class="rows">
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">8K</div>
+          <div class="sub-meta">8,192 tokens · 单流 25,329 tok/s · 0 缓存</div>
+          <div class="val-primary">50,767.0<span class="unit">tok/s</span></div>
+          <div class="val-secondary">323<span class="unit">ms</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:87.7%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">16K</div>
+          <div class="sub-meta">16,384 tokens · 单流 26,702 tok/s · 0 缓存</div>
+          <div class="val-primary">55,383.6<span class="unit">tok/s</span></div>
+          <div class="val-secondary">613<span class="unit">ms</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:95.7%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">32K</div>
+          <div class="sub-meta">32,768 tokens · 单流 26,853 tok/s* · 0 缓存</div>
+          <div class="val-primary">57,869.2<span class="unit">tok/s</span></div>
+          <div class="val-secondary">1.22<span class="unit">s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:100.0%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">64K</div>
+          <div class="sub-meta">65,536 tokens · 单流 28,597 tok/s · 0 缓存</div>
+          <div class="val-primary">57,691.2<span class="unit">tok/s</span></div>
+          <div class="val-secondary">2.29<span class="unit">s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:99.7%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">128K</div>
+          <div class="sub-meta">131,072 tokens · 单流 28,029 tok/s · 0 缓存</div>
+          <div class="val-primary">56,480.9<span class="unit">tok/s</span></div>
+          <div class="val-secondary">4.68<span class="unit">s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:97.6%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">256K</div>
+          <div class="sub-meta">262,144 tokens · 单流 26,561 tok/s · 0 缓存</div>
+          <div class="val-primary">53,854.3<span class="unit">tok/s</span></div>
+          <div class="val-secondary">9.87<span class="unit">s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:93.1%"></div></div>
+      </div>
+
+      <div class="row">
+        <div class="row-top">
+          <div class="load-label">512K</div>
+          <div class="sub-meta">524,288 tokens · 含外部并发(偏保守) · 0 缓存</div>
+          <div class="val-primary">46,208.2<span class="unit">tok/s</span></div>
+          <div class="val-secondary">29.46<span class="unit">s</span></div>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:79.8%"></div></div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <span>满格代表本次最高吞吐（57,869.2 tok/s · 较 Wave 4 峰值 38,570 提速 1.50×）</span>
+      <span>*32K 单流取自早先无干扰实测</span>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

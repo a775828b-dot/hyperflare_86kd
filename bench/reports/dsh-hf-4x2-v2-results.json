@@ -1,0 +1,243 @@
+{
+  "timestamp_utc": "2026-12-03T23:28:07Z",
+  "backend_health": {
+    "proxy": "ok",
+    "backend_online": true,
+    "backend_mode": "hyperflare-4x2",
+    "backend_port": 30001,
+    "backend_ports": [
+      30001,
+      30002
+    ],
+    "backend_label": "HyperFlare · 4+4 (2/2)",
+    "dp_router": {
+      "enabled": true,
+      "mode": "hyperflare-4x2",
+      "dp_size": 2,
+      "ports": [
+        30001,
+        30002
+      ],
+      "healthy_ports": [
+        30001,
+        30002
+      ],
+      "lru_size": 0,
+      "inflight_reqs": [
+        0,
+        0
+      ],
+      "hits": 0,
+      "misses": 0,
+      "overload_fallbacks": 0,
+      "failovers": 0,
+      "resets": 0,
+      "sticky_hit_rate_pct": 0.0
+    }
+  },
+  "e2e_smoke": {
+    "pass": true,
+    "dsh_rc": 0,
+    "elapsed_s": 4.74,
+    "calc_check_created": true,
+    "test_file_created": true,
+    "independent_unittest_rc": 0,
+    "proxy": {
+      "total_requests": 4,
+      "ok_requests": 4,
+      "error_requests": 0,
+      "input_p50": 6256.5,
+      "input_max": 6663,
+      "total_input_tokens": 25064,
+      "total_cached_tokens": 18866,
+      "total_uncached_tokens": 6198,
+      "total_output_tokens": 573,
+      "cache_hit_pct": 75.27,
+      "wall_output_tps": 121.0,
+      "decode_tps_p50": 464.89,
+      "decode_tps_mean": 485.97,
+      "decode_tps_p90": 545.68,
+      "tpot_p50_ms": 2.15,
+      "ttft_p50_s": 0.146,
+      "ttft_p95_s": 0.289,
+      "dp_rank_counts": {
+        "0": 4
+      },
+      "dp_route_counts": {
+        "least_loaded": 1,
+        "sticky_hit": 3
+      }
+    },
+    "stdout_tail": "Created both files and confirmed the tests pass.\n\n- `calc_check.py`: `fib(n)` uses an iterative approach (`fib(0)=0`, `fib(1)=1`) and raises `ValueError` for negative input.\n- `test_calc_check.py`: tests for `fib(0)`, `fib(1)`, `fib(10)==55`, and `fib(20)==6765`.\n\nTest run output:\n\n```\nRan 4 tests in 0.000s\n\nOK\n```\n",
+    "stderr_tail": "dsh: reasoning:\nSimple task. Create two files and run tests. Let me check workspace first maybe. Just write files.\ndsh: reasoning:\nEmpty. Write files. Note test_calc_check.py should import from calc_check. Use unittest.\n"
+  },
+  "tiers": [
+    {
+      "concurrency": 1,
+      "duration_s": 120.1,
+      "dsh_tasks": {
+        "tasks_launched": 1,
+        "tasks_completed": 0,
+        "tasks_failed": 0
+      },
+      "proxy": {
+        "total_requests": 28,
+        "ok_requests": 27,
+        "error_requests": 1,
+        "input_p50": 69498.0,
+        "input_max": 74321,
+        "total_input_tokens": 1504433,
+        "total_cached_tokens": 1445441,
+        "total_uncached_tokens": 58992,
+        "total_output_tokens": 33322,
+        "cache_hit_pct": 96.08,
+        "wall_output_tps": 277.45,
+        "decode_tps_p50": 426.31,
+        "decode_tps_mean": 445.99,
+        "decode_tps_p90": 592.36,
+        "tpot_p50_ms": 2.35,
+        "ttft_p50_s": 0.199,
+        "ttft_p95_s": 0.639,
+        "dp_rank_counts": {
+          "1": 27
+        },
+        "dp_route_counts": {
+          "least_loaded": 1,
+          "sticky_hit": 26
+        }
+      },
+      "vs_wave4_tp8": {
+        "w4_decode_p50": 254.88,
+        "w4_wall_out_tps": 66.11,
+        "w4_ttft_p50_s": 0.377,
+        "w4_cache_hit_pct": 97.99
+      }
+    },
+    {
+      "concurrency": 8,
+      "duration_s": 120.3,
+      "dsh_tasks": {
+        "tasks_launched": 9,
+        "tasks_completed": 1,
+        "tasks_failed": 0
+      },
+      "proxy": {
+        "total_requests": 146,
+        "ok_requests": 140,
+        "error_requests": 6,
+        "input_p50": 43387.0,
+        "input_max": 91967,
+        "total_input_tokens": 5804834,
+        "total_cached_tokens": 5446839,
+        "total_uncached_tokens": 357995,
+        "total_output_tokens": 131081,
+        "cache_hit_pct": 93.83,
+        "wall_output_tps": 1089.77,
+        "decode_tps_p50": 224.63,
+        "decode_tps_mean": 236.6,
+        "decode_tps_p90": 333.42,
+        "tpot_p50_ms": 4.45,
+        "ttft_p50_s": 0.567,
+        "ttft_p95_s": 1.584,
+        "dp_rank_counts": {
+          "0": 45,
+          "1": 95
+        },
+        "dp_route_counts": {
+          "least_loaded": 9,
+          "sticky_hit": 131
+        }
+      },
+      "vs_wave4_tp8": {
+        "w4_decode_p50": 164.26,
+        "w4_wall_out_tps": 706.0,
+        "w4_ttft_p50_s": 0.651,
+        "w4_cache_hit_pct": 98.08
+      }
+    },
+    {
+      "concurrency": 16,
+      "duration_s": 120.3,
+      "dsh_tasks": {
+        "tasks_launched": 18,
+        "tasks_completed": 2,
+        "tasks_failed": 0
+      },
+      "proxy": {
+        "total_requests": 196,
+        "ok_requests": 179,
+        "error_requests": 17,
+        "input_p50": 24263.0,
+        "input_max": 69036,
+        "total_input_tokens": 4833754,
+        "total_cached_tokens": 4177241,
+        "total_uncached_tokens": 656513,
+        "total_output_tokens": 133009,
+        "cache_hit_pct": 86.42,
+        "wall_output_tps": 1105.72,
+        "decode_tps_p50": 146.89,
+        "decode_tps_mean": 696.6,
+        "decode_tps_p90": 212.64,
+        "tpot_p50_ms": 6.81,
+        "ttft_p50_s": 1.096,
+        "ttft_p95_s": 3.598,
+        "dp_rank_counts": {
+          "1": 94,
+          "0": 85
+        },
+        "dp_route_counts": {
+          "least_loaded": 20,
+          "sticky_hit": 159
+        }
+      },
+      "vs_wave4_tp8": {
+        "w4_decode_p50": 124.27,
+        "w4_wall_out_tps": 1202.45,
+        "w4_ttft_p50_s": 0.948,
+        "w4_cache_hit_pct": 97.37
+      }
+    },
+    {
+      "concurrency": 32,
+      "duration_s": 120.3,
+      "dsh_tasks": {
+        "tasks_launched": 32,
+        "tasks_completed": 0,
+        "tasks_failed": 0
+      },
+      "proxy": {
+        "total_requests": 256,
+        "ok_requests": 225,
+        "error_requests": 31,
+        "input_p50": 23418.0,
+        "input_max": 58212,
+        "total_input_tokens": 5384674,
+        "total_cached_tokens": 4408665,
+        "total_uncached_tokens": 976009,
+        "total_output_tokens": 151008,
+        "cache_hit_pct": 81.87,
+        "wall_output_tps": 1255.14,
+        "decode_tps_p50": 96.41,
+        "decode_tps_mean": 107.2,
+        "decode_tps_p90": 152.35,
+        "tpot_p50_ms": 10.37,
+        "ttft_p50_s": 2.224,
+        "ttft_p95_s": 7.675,
+        "dp_rank_counts": {
+          "1": 106,
+          "0": 119
+        },
+        "dp_route_counts": {
+          "least_loaded": 32,
+          "sticky_hit": 193
+        }
+      },
+      "vs_wave4_tp8": {
+        "w4_decode_p50": 95.16,
+        "w4_wall_out_tps": 1759.49,
+        "w4_ttft_p50_s": 1.315,
+        "w4_cache_hit_pct": 97.08
+      }
+    }
+  ]
+}

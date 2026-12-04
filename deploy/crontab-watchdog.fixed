@@ -1,0 +1,8 @@
+# Fixed crontab template (fixes `|| ... &&` operator precedence bug)
+# Previously: `pgrep ... || rm -f ... && setsid ...` executed `setsid` EVERY minute
+# even when the process was alive, flooding proxy.log with Address already in use.
+
+@reboot /bin/bash $HOME/start-xtier-86kd-console.sh
+@reboot /bin/bash /data/src/xtier_86kd/deploy/start-api-proxy.sh
+* * * * * pgrep -f tf500_api_proxy.py >/dev/null || { rm -f /data/xtier-86kd-console/proxy.lock; setsid nohup bash /data/src/xtier_86kd/deploy/start-api-proxy.sh >/dev/null 2>&1 & } # proxy-watchdog
+* * * * * pgrep -f tf500_console.py >/dev/null || { rm -f /data/xtier-86kd-console/console.lock; setsid nohup bash $HOME/start-xtier-86kd-console.sh >/dev/null 2>&1 & } # console-watchdog

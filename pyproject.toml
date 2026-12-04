@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hyperflare-86kd"
+version = "0.1.0"
+description = "HyperFlare 4+4 (2xTP4) 32-concurrency deployment, 84GB RTX 6000D recipe, NUMA RAM KV offload, and tf500 console integration for DeepSeek-V4.1-Flash-1017"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[project.optional-dependencies]
+prepare = [
+    "ignition[prepare]",
+    "hyperflare-recipes",
+]
+test = [
+    "pytest>=8",
+]
+
+[project.scripts]
+ignition-86kd = "hyperflare_86kd.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["hyperflare_86kd*"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "deploy"]
+testpaths = ["tests"]

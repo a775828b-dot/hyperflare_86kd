@@ -1,0 +1,40 @@
+diff --git a/hyperflare_recipes/components/mhc_overlap.py b/hyperflare_recipes/components/mhc_overlap.py
+index 92b95de..ef6182b 100644
+--- a/hyperflare_recipes/components/mhc_overlap.py
++++ b/hyperflare_recipes/components/mhc_overlap.py
+@@ -99,6 +99,9 @@ def supports_fused_mhc_allreduce(
+     device: torch.device | None = None,
+ ) -> bool:
+     """Return True when b12x fused Lamport-sentinel AllReduce + ClusterMhcPostYNorm fits."""
++    import os
++    if os.environ.get("HYPERFLARE_DISABLE_FUSED_MHC_ONESHOT", "1") == "1":
++        return False
+     try:
+         from b12x.norm import mhc as _split_lagged
+     except ImportError:
+diff --git a/hyperflare_recipes/components/vocabulary_sampling.py b/hyperflare_recipes/components/vocabulary_sampling.py
+index 57fb09a..c00266a 100644
+--- a/hyperflare_recipes/components/vocabulary_sampling.py
++++ b/hyperflare_recipes/components/vocabulary_sampling.py
+@@ -184,7 +184,7 @@ def _score_tiles(
+         predecessor = tl.load(Pending + request_row) if STEP == 0 else tl.load(Drafts + request_row * DRAFTS + STEP - 1)
+         predecessor = tl.minimum(tl.maximum(predecessor, 0), VOCAB - 1)
+         value += _transition_bias(
+-            Embedding, Embedding, Head, HeadScale, predecessor, local_id, present, RANK, 64, BLOCK, FP8, False
++            Embedding, Head, HeadScale, predecessor, local_id, present, RANK, 64, BLOCK, FP8
+         )
+     slot = tl.minimum(tl.maximum(tl.load(Slots + request_row).to(tl.int64), 0), CAPACITY - 1)
+     temperature = tl.load(Params + slot * 6)
+diff --git a/hyperflare_recipes/recipes/deepseek41/decoder.py b/hyperflare_recipes/recipes/deepseek41/decoder.py
+index fdb5c66..93c67f5 100644
+--- a/hyperflare_recipes/recipes/deepseek41/decoder.py
++++ b/hyperflare_recipes/recipes/deepseek41/decoder.py
+@@ -1349,7 +1349,7 @@ class PreparedLayer:
+                 num_valid_tokens=metadata.live_counts[:1] if self.has_valid_tokens else None)
+             self.experts = PreparedRoutedExperts(ffn_hc_scratch.normalized, weights.experts.experts,
+                 router_scratch.ids, router_scratch.weights, s.routed[:h], session=session, name=name + ".experts",
+-                workspace=workspace, router_plan=self.router.plan)
++                workspace=workspace, router_plan=self.router.plan, reserve_sms=2)
+             shared_scratch = s.shared.rows(h)
+             self.shared = PreparedMLP(ffn_hc_scratch.normalized, weights.experts.shared, shared_scratch.gate_up,
+                 shared_scratch.intermediate, shared_scratch.output, session=session, name=name + ".shared",
