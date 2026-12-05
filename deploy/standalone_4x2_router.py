@@ -147,6 +147,7 @@ def make_streaming_router_handler(
                     payload,
                     healthy_ports=target["ports"],
                     raw_len=len(body) if body else 0,
+                    headers=self.headers,
                 )
                 if lease.port is None:
                     return self._send_json(502, {"error": "no healthy hyperflare backend"})
@@ -167,6 +168,7 @@ def make_streaming_router_handler(
 
                 conn = http.client.HTTPConnection(target["host"], dest_port, timeout=connect_timeout_s)
                 status_code = 502
+                captured_resp_id: str | None = None
                 try:
                     conn.connect()
                 except OSError:
@@ -188,6 +190,7 @@ def make_streaming_router_handler(
                     status_code = resp.status
                     content_type = resp.getheader("Content-Type") or ""
                     is_sse = "text/event-stream" in content_type.lower()
+                    is_responses = decoded.rstrip("/") == "/v1/responses"
                     rewriter = (
                         dp.LineBufferedModelRewriter(target.get("upstream_model", ""), client_model)
                         if (client_model and status_code == 200)
@@ -198,6 +201,8 @@ def make_streaming_router_handler(
 
                     if buffered_models or buffered_json:
                         raw_resp = resp.read()
+                        if is_responses and 200 <= status_code < 300:
+                            captured_resp_id = dp.extract_response_id(raw_resp)
                         if buffered_models:
                             raw_resp = dp.augment_models_payload(raw_resp)
                         elif rewriter is not None:
@@ -225,10 +230,15 @@ def make_streaming_router_handler(
                         self.send_header("Connection", "close")
                         self.end_headers()
                         headers_sent = True
+                        resp_id_buf = b""
                         while True:
                             chunk = resp.read1(65536)
                             if not chunk:
                                 break
+                            if is_responses and captured_resp_id is None and 200 <= status_code < 300:
+                                if len(resp_id_buf) < 65536:
+                                    resp_id_buf += chunk
+                                    captured_resp_id = dp.extract_response_id(resp_id_buf)
                             out_chunk = rewriter.feed(chunk) if rewriter is not None else chunk
                             if out_chunk:
                                 self.wfile.write(out_chunk)
@@ -249,7 +259,11 @@ def make_streaming_router_handler(
                             pass
                     return
                 finally:
-                    router.release(lease, ok=(200 <= status_code < 300))
+                    router.release(
+                        lease,
+                        ok=(200 <= status_code < 300),
+                        response_id=captured_resp_id,
+                    )
                     conn.close()
 
     return Handler

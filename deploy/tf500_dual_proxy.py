@@ -31,6 +31,14 @@ ROUTABLE_PATHS = {
     "/v1/messages",
 }
 SYSTEM_ROLES = {"system", "developer"}
+VOLATILE_CONTENT_KEYS = frozenset({"cache_control"})
+VOLATILE_RESP_ITEM_KEYS = frozenset({"cache_control", "status"})
+SESSION_HEADER_NAMES = frozenset({
+    "session_id",
+    "x-session-id",
+    "x-conversation-id",
+    "x-thread-id",
+})
 DEFAULT_ALIASES = ("DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash")
 HOP_HEADERS = {
     "connection",
@@ -62,79 +70,326 @@ def _step_hash(prev: bytes, payload: bytes) -> bytes:
     return h.digest()
 
 
+def _strip_volatile(value, drop_keys: frozenset[str] = VOLATILE_CONTENT_KEYS):
+    """Recursively remove rolling cache/status annotations that mutate across turns."""
+    if isinstance(value, dict):
+        return {
+            k: _strip_volatile(v, drop_keys)
+            for k, v in value.items()
+            if k not in drop_keys
+        }
+    if isinstance(value, list):
+        return [_strip_volatile(item, drop_keys) for item in value]
+    return value
+
+
+def _normalize_content(content):
+    """Canonicalize message content across OpenAI Chat, Anthropic Messages, and Responses.
+
+    Strips rolling ``cache_control`` breakpoints (which Anthropic / Claude Code clients
+    move off prior messages on every turn) and aligns single text-block arrays
+    (``[{"type": "text"|"input_text"|"output_text", "text": s}]``) with plain strings ``s``.
+    """
+    cleaned = _strip_volatile(content, VOLATILE_CONTENT_KEYS)
+    if isinstance(cleaned, list):
+        norm_blocks = []
+        for block in cleaned:
+            if (
+                isinstance(block, dict)
+                and block.get("type") in ("text", "input_text", "output_text")
+                and isinstance(block.get("text"), str)
+            ):
+                b = dict(block)
+                b["type"] = "text"
+                norm_blocks.append(b)
+            else:
+                norm_blocks.append(block)
+        if (
+            len(norm_blocks) == 1
+            and isinstance(norm_blocks[0], dict)
+            and norm_blocks[0].get("type") == "text"
+            and set(norm_blocks[0].keys()) == {"type", "text"}
+        ):
+            return norm_blocks[0]["text"]
+        return norm_blocks
+    return cleaned
+
+
+def _normalize_chat_msg(msg: dict) -> tuple[str, dict]:
+    role = str(msg.get("role") or "").lower()
+    norm = {"role": role, "content": _normalize_content(msg.get("content"))}
+    for opt_key in ("name", "tool_call_id", "tool_calls"):
+        if msg.get(opt_key) is not None:
+            norm[opt_key] = _strip_volatile(msg.get(opt_key), VOLATILE_CONTENT_KEYS)
+    return role, norm
+
+
+def _normalize_response_item(item) -> tuple[str, dict] | None:
+    if isinstance(item, str):
+        return "user", {"role": "user", "content": item}
+    if not isinstance(item, dict):
+        return None
+    item_type = item.get("type")
+    if item.get("role") is not None and item_type in (None, "message"):
+        role = str(item.get("role") or "").lower()
+        return role, {"role": role, "content": _normalize_content(item.get("content"))}
+    cleaned = _strip_volatile(item, VOLATILE_RESP_ITEM_KEYS)
+    role = str(cleaned.get("role") or "").lower()
+    return role, cleaned
+
+
+def _progressive_boundaries(total: int, initial: tuple[int, ...], step: int) -> list[int]:
+    bounds = [b for b in initial if b < total]
+    last = bounds[-1] if bounds else 0
+    if last < step and total > step:
+        cur = step
+    else:
+        cur = last + step
+    while cur < total:
+        bounds.append(cur)
+        cur += step
+    bounds.append(total)
+    return bounds
+
+
+def _hash_messages(
+    messages: list,
+    *,
+    seed: bytes,
+    tools=None,
+    include_tools: bool = True,
+) -> list[bytes]:
+    if include_tools:
+        clean_tools = _strip_volatile(tools, VOLATILE_CONTENT_KEYS) if tools is not None else None
+        digest = _step_hash(seed, _canonical_bytes(clean_tools) if clean_tools is not None else b"")
+    else:
+        digest = seed
+    eligible: list[bytes] = []
+    seen_non_system = False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role, norm = _normalize_chat_msg(msg)
+        digest = _step_hash(digest, _canonical_bytes(norm))
+        if role not in SYSTEM_ROLES:
+            seen_non_system = True
+        if seen_non_system:
+            eligible.append(digest)
+    return eligible
+
+
+def _hash_response_items(
+    items: list,
+    *,
+    seed: bytes,
+    tools=None,
+    include_tools: bool = True,
+) -> list[bytes]:
+    if include_tools:
+        clean_tools = _strip_volatile(tools, VOLATILE_CONTENT_KEYS) if tools is not None else None
+        digest = _step_hash(seed, _canonical_bytes(clean_tools) if clean_tools is not None else b"")
+    else:
+        digest = seed
+    eligible: list[bytes] = []
+    seen_non_system = False
+    for raw_item in items[:512]:
+        parsed = _normalize_response_item(raw_item)
+        if parsed is None:
+            continue
+        role, norm = parsed
+        digest = _step_hash(digest, _canonical_bytes(norm))
+        if role not in SYSTEM_ROLES:
+            seen_non_system = True
+        if seen_non_system:
+            eligible.append(digest)
+    return eligible
+
+
 def extract_prefix_hashes(payload: dict | None, path: str) -> list[bytes]:
-    """Extract cumulative BLAKE2b prefix hashes aligned 1:1 with `tf500_dp_router.py`.
+    """Extract cumulative BLAKE2b prefix hashes across Chat, Anthropic Messages, Responses, and Completions.
 
     Skips pure system/developer prefixes so concurrent agents sharing the same system
-    prompt + tools schema do not hotspot one backend, while still salting `tools` into
-    the prefix digest and handling `/v1/messages`, `/v1/responses`, chunked string
-    prompts (4096 chars), and token-id prompts (1024 ids).
+    prompt + tools schema do not hotspot one backend, strips rolling ``cache_control``
+    annotations so Anthropic/Claude Code multi-turn prefixes stay invariant, aligns
+    ``/v1/responses`` string Turn-1 inputs with list Turn-2 inputs, and uses progressive
+    chunk boundaries for ``/v1/completions`` string/token prompts.
     """
     if not isinstance(payload, dict):
         return []
 
+    norm_path = path.rstrip("/") if isinstance(path, str) else ""
+
     messages = payload.get("messages")
     if isinstance(messages, list) and messages:
-        tools = payload.get("tools")
-        digest = _step_hash(b"chat:v1", _canonical_bytes(tools) if tools is not None else b"")
-        eligible: list[bytes] = []
-        seen_non_system = False
-        for msg in messages:
-            if not isinstance(msg, dict):
-                continue
-            role = str(msg.get("role") or "")
-            norm = {"role": role, "content": msg.get("content")}
-            for opt_key in ("name", "tool_call_id", "tool_calls"):
-                if msg.get(opt_key) is not None:
-                    norm[opt_key] = msg.get(opt_key)
-            digest = _step_hash(digest, _canonical_bytes(norm))
-            if role.lower() not in SYSTEM_ROLES:
-                seen_non_system = True
-            if seen_non_system:
-                eligible.append(digest)
-        return eligible
+        return _hash_messages(
+            messages,
+            seed=b"chat:v1",
+            tools=payload.get("tools"),
+            include_tools=True,
+        )
 
     prompt = payload.get("prompt")
-    if prompt is None and path == "/v1/responses":
+    if prompt is None and norm_path == "/v1/responses":
         prompt = payload.get("input")
 
-    if isinstance(prompt, list) and prompt and all(isinstance(x, dict) for x in prompt[:4]):
-        tools = payload.get("tools")
-        digest = _step_hash(b"resp:v1", _canonical_bytes(tools) if tools is not None else b"")
-        eligible = []
-        seen_non_system = False
-        for item in prompt[:64]:
-            if not isinstance(item, dict):
-                continue
-            role = str(item.get("role") or "").lower()
-            digest = _step_hash(digest, _canonical_bytes(item))
-            if role not in SYSTEM_ROLES:
-                seen_non_system = True
-            if seen_non_system:
-                eligible.append(digest)
-        return eligible
+    if norm_path == "/v1/responses":
+        if isinstance(prompt, str) and prompt:
+            return _hash_response_items(
+                [prompt],
+                seed=b"resp:v1",
+                tools=payload.get("tools"),
+                include_tools=True,
+            )
+        if isinstance(prompt, list) and prompt and any(isinstance(x, (dict, str)) for x in prompt[:4]):
+            return _hash_response_items(
+                prompt,
+                seed=b"resp:v1",
+                tools=payload.get("tools"),
+                include_tools=True,
+            )
 
-    if isinstance(prompt, str) and len(prompt) >= 256:
-        step = 4096
+    if isinstance(prompt, list) and prompt and all(isinstance(x, dict) for x in prompt[:4]):
+        return _hash_response_items(
+            prompt,
+            seed=b"resp:v1",
+            tools=payload.get("tools"),
+            include_tools=True,
+        )
+
+    if isinstance(prompt, str) and len(prompt) >= 64:
+        bounds = _progressive_boundaries(len(prompt), (256, 1024, 4096), 4096)
         digest = b"prompt:str:v1"
-        eligible = []
-        for start in range(0, len(prompt), step):
-            digest = _step_hash(digest, prompt[start : start + step].encode("utf-8", "replace"))
+        eligible: list[bytes] = []
+        prev = 0
+        for end in bounds:
+            digest = _step_hash(digest, prompt[prev:end].encode("utf-8", "replace"))
             eligible.append(digest)
+            prev = end
         return eligible
 
     if isinstance(prompt, list) and prompt and all(isinstance(x, int) for x in prompt[:16]):
         if len(prompt) < 64:
             return []
-        step = 1024
+        bounds = _progressive_boundaries(len(prompt), (64, 256, 1024), 1024)
         digest = b"prompt:ids:v1"
         eligible = []
-        for start in range(0, len(prompt), step):
-            digest = _step_hash(digest, _canonical_bytes(prompt[start : start + step]))
+        prev = 0
+        for end in bounds:
+            digest = _step_hash(digest, _canonical_bytes(prompt[prev:end]))
             eligible.append(digest)
+            prev = end
         return eligible
 
     return []
+
+
+def extract_response_id(raw_body: bytes | None) -> str | None:
+    """Extract OpenAI `/v1/responses` response ID (`resp_...`) from JSON or SSE payload."""
+    if not raw_body:
+        return None
+    try:
+        parsed = json.loads(raw_body)
+        if isinstance(parsed, dict):
+            rid = parsed.get("id")
+            if isinstance(rid, str) and rid:
+                return rid
+            resp = parsed.get("response")
+            if isinstance(resp, dict) and isinstance(resp.get("id"), str) and resp["id"]:
+                return resp["id"]
+    except ValueError:
+        pass
+    for line in raw_body.splitlines():
+        line = line.strip()
+        if not line.startswith(b"data:"):
+            continue
+        chunk = line[5:].lstrip(b" ")
+        if not chunk or chunk == b"[DONE]":
+            continue
+        if b'"response"' not in chunk and b'"resp_' not in chunk and b'"resp-' not in chunk:
+            continue
+        try:
+            evt = json.loads(chunk)
+        except ValueError:
+            continue
+        if isinstance(evt, dict):
+            resp = evt.get("response")
+            if isinstance(resp, dict) and isinstance(resp.get("id"), str) and resp["id"]:
+                return resp["id"]
+    return None
+
+
+def extract_routing_keys(
+    payload: dict | None,
+    path: str,
+    headers=None,
+) -> tuple[list[bytes], list[bytes], list[bytes], list[bytes]]:
+    """Extract tiered affinity keys: ``(pinned_keys, primary_hashes, session_keys, fallback_hashes)``.
+
+    1. ``pinned_keys``: stateful ``previous_response_id`` (must hit the backend holding that state).
+    2. ``primary_hashes``: exact prefix hashes (with ``tools`` canonicalized & ``cache_control`` stripped).
+    3. ``session_keys``: explicit per-session keys (``prompt_cache_key``, ``conversation``,
+       ``session_id``/``x-session-id`` header, or Claude Code ``metadata.user_id`` containing ``_session_``).
+    4. ``fallback_hashes``: tool-agnostic prefix hashes (rescues sessions where dynamic tool discovery
+       or ``tool_addition`` grows ``tools`` mid-conversation, still skipping shared system prefixes).
+    """
+    pinned_keys: list[bytes] = []
+    session_keys: list[bytes] = []
+    fallback_hashes: list[bytes] = []
+    primary_hashes = extract_prefix_hashes(payload, path)
+
+    if isinstance(payload, dict):
+        prev_resp = payload.get("previous_response_id")
+        if isinstance(prev_resp, str) and prev_resp.strip():
+            pinned_keys.append(_step_hash(b"resp_id:v1", prev_resp.strip().encode("utf-8")))
+
+        pcache_key = payload.get("prompt_cache_key")
+        if isinstance(pcache_key, str) and pcache_key.strip():
+            session_keys.append(_step_hash(b"pcache_key:v1", pcache_key.strip().encode("utf-8")))
+
+        conv = payload.get("conversation")
+        if isinstance(conv, str) and conv.strip():
+            session_keys.append(_step_hash(b"conv:v1", conv.strip().encode("utf-8")))
+        elif isinstance(conv, dict) and isinstance(conv.get("id"), str) and conv["id"].strip():
+            session_keys.append(_step_hash(b"conv:v1", conv["id"].strip().encode("utf-8")))
+
+        meta = payload.get("metadata")
+        if isinstance(meta, dict):
+            uid = meta.get("user_id")
+            # Only use metadata.user_id when it explicitly carries a per-session segment
+            # (e.g. Claude Code's `user_<hash>_account_<uuid>_session_<uuid>`), never a static user ID.
+            if isinstance(uid, str) and "_session_" in uid:
+                session_keys.append(_step_hash(b"cc_sess:v1", uid.strip().encode("utf-8")))
+
+        norm_path = path.rstrip("/") if isinstance(path, str) else ""
+        messages = payload.get("messages")
+        if isinstance(messages, list) and messages:
+            fallback_hashes = _hash_messages(
+                messages,
+                seed=b"chat_notools:v1",
+                include_tools=False,
+            )
+        elif norm_path == "/v1/responses":
+            inp = payload.get("input")
+            if isinstance(inp, str) and inp:
+                fallback_hashes = _hash_response_items(
+                    [inp],
+                    seed=b"resp_notools:v1",
+                    include_tools=False,
+                )
+            elif isinstance(inp, list) and inp and any(isinstance(x, (dict, str)) for x in inp[:4]):
+                fallback_hashes = _hash_response_items(
+                    inp,
+                    seed=b"resp_notools:v1",
+                    include_tools=False,
+                )
+
+    if headers:
+        items = headers.items() if hasattr(headers, "items") else ()
+        for k, v in items:
+            if isinstance(k, str) and k.lower() in SESSION_HEADER_NAMES and isinstance(v, str) and v.strip():
+                session_keys.append(_step_hash(b"hdr_sess:v1", f"{k.lower()}:{v.strip()}".encode("utf-8")))
+
+    return pinned_keys, primary_hashes, session_keys, fallback_hashes
 
 
 @dataclass
@@ -143,6 +398,7 @@ class DualLease:
     port: int | None
     reason: str
     hashes: list[bytes] = field(default_factory=list)
+    extra_keys: list[bytes] = field(default_factory=list)
     est_tokens: int = 1
     tracked: bool = False
     released: bool = False
@@ -230,6 +486,7 @@ class HyperFlareDualRouter:
         *,
         healthy_ports: list[int] | tuple[int, ...] | None = None,
         raw_len: int = 0,
+        headers=None,
     ) -> DualLease:
         if healthy_ports is None:
             healthy_indices = list(range(self.dp_size))
@@ -240,16 +497,26 @@ class HyperFlareDualRouter:
         if not healthy_indices:
             return DualLease(index=None, port=None, reason="no_healthy_backend")
 
-        if path not in ROUTABLE_PATHS:
+        norm_path = path.rstrip("/") if isinstance(path, str) else ""
+        if norm_path not in ROUTABLE_PATHS:
             idx = healthy_indices[0]
             return DualLease(index=idx, port=self.ports[idx], reason="passthrough")
 
         est_tokens = max(1, int(raw_len) // 4) if raw_len > 0 else 1
-        hashes = extract_prefix_hashes(payload, path)
+        pinned_keys, primary_hashes, session_keys, fallback_hashes = extract_routing_keys(
+            payload, norm_path, headers=headers
+        )
         now = self._clock()
 
         with self._lock:
-            hit_idx = self._lookup_longest_locked(hashes, now)
+            hit_idx = self._lookup_longest_locked(pinned_keys, now)
+            if hit_idx is None:
+                hit_idx = self._lookup_longest_locked(primary_hashes, now)
+            if hit_idx is None:
+                hit_idx = self._lookup_longest_locked(session_keys, now)
+            if hit_idx is None:
+                hit_idx = self._lookup_longest_locked(fallback_hashes, now)
+
             if hit_idx is not None:
                 if hit_idx not in healthy_indices:
                     idx = self._pick_least_loaded_locked(healthy_indices)
@@ -281,12 +548,13 @@ class HyperFlareDualRouter:
             index=idx,
             port=self.ports[idx],
             reason=reason,
-            hashes=hashes,
+            hashes=primary_hashes,
+            extra_keys=session_keys + fallback_hashes,
             est_tokens=est_tokens,
             tracked=True,
         )
 
-    def release(self, lease: DualLease | None, ok: bool = True) -> None:
+    def release(self, lease: DualLease | None, ok: bool = True, *, response_id: str | None = None) -> None:
         if lease is None or lease.released or not lease.tracked or lease.index is None:
             return
         lease.released = True
@@ -296,8 +564,14 @@ class HyperFlareDualRouter:
             if 0 <= idx < self.dp_size:
                 self._inflight_reqs[idx] = max(0, self._inflight_reqs[idx] - 1)
                 self._inflight_tokens[idx] = max(0, self._inflight_tokens[idx] - lease.est_tokens)
-                if ok and lease.hashes:
-                    self._record_hashes_locked(lease.hashes, idx, now)
+                if ok:
+                    if lease.extra_keys:
+                        self._record_hashes_locked(lease.extra_keys, idx, now)
+                    if lease.hashes:
+                        self._record_hashes_locked(lease.hashes, idx, now)
+                    if isinstance(response_id, str) and response_id.strip():
+                        resp_key = _step_hash(b"resp_id:v1", response_id.strip().encode("utf-8"))
+                        self._record_hashes_locked([resp_key], idx, now)
 
     def stats(self, healthy_ports: list[int] | None = None) -> dict:
         with self._lock:
@@ -657,6 +931,7 @@ def make_standalone_dual_proxy_handler(
                         payload,
                         healthy_ports=target["ports"],
                         raw_len=len(body) if body else 0,
+                        headers=self.headers,
                     )
                     if lease.port is None:
                         return self._send_json(502, {"error": "no healthy hyperflare backend"})
@@ -675,6 +950,7 @@ def make_standalone_dual_proxy_handler(
 
                 conn = http.client.HTTPConnection(target["host"], dest_port, timeout=15)
                 status_code = 502
+                captured_resp_id: str | None = None
                 try:
                     conn.connect()
                 except OSError:
@@ -698,6 +974,8 @@ def make_standalone_dual_proxy_handler(
                     resp = conn.getresponse()
                     status_code = resp.status
                     raw_resp = resp.read()
+                    if decoded.rstrip("/") == "/v1/responses" and 200 <= status_code < 300:
+                        captured_resp_id = extract_response_id(raw_resp)
                     if self.command == "GET" and decoded == "/v1/models" and status_code == 200:
                         raw_resp = augment_models_payload(raw_resp)
                     elif target["mode"] == "hyperflare-4x2" and client_model and status_code == 200:
@@ -720,7 +998,11 @@ def make_standalone_dual_proxy_handler(
                     return
                 finally:
                     if lease is not None:
-                        hf_router.release(lease, ok=(200 <= status_code < 300))
+                        hf_router.release(
+                            lease,
+                            ok=(200 <= status_code < 300),
+                            response_id=captured_resp_id,
+                        )
                     conn.close()
 
     return Handler

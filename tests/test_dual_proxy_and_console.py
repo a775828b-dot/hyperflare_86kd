@@ -519,3 +519,198 @@ def test_standalone_4x2_router_streams_sse_with_sticky_routing_and_alias_rewrite
         for s in (srv_a, srv_b):
             s.shutdown()
             s.server_close()
+
+
+def test_anthropic_messages_sticky_with_rolling_cache_control_and_tool_growth():
+    router = dp.HyperFlareDualRouter(ports=(30001, 30002), max_inflight=16, max_skew=10)
+
+    # Turn 1: Anthropic /v1/messages with cache_control on messages[0] and tools[-1]
+    t1 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "system": [{"type": "text", "text": "Shared Claude Code prompt", "cache_control": {"type": "ephemeral"}}],
+        "tools": [{"name": "Bash", "input_schema": {"type": "object"}, "cache_control": {"type": "ephemeral"}}],
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Inspect router bug", "cache_control": {"type": "ephemeral"}}
+                ],
+            }
+        ],
+    }
+    l1 = router.acquire("/v1/messages", t1)
+    assert l1.reason == "least_loaded"
+    router.release(l1, ok=True)
+
+    # Turn 2: Claude Code MOVES cache_control off messages[0] onto messages[2] and normalizes block
+    t2 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "system": [{"type": "text", "text": "Shared Claude Code prompt", "cache_control": {"type": "ephemeral"}}],
+        "tools": [{"name": "Bash", "input_schema": {"type": "object"}}],
+        "messages": [
+            {"role": "user", "content": "Inspect router bug"},
+            {"role": "assistant", "content": [{"type": "text", "text": "Checking logs"}]},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Now fix it", "cache_control": {"type": "ephemeral"}}
+                ],
+            },
+        ],
+    }
+    l2 = router.acquire("/v1/messages", t2)
+    assert l2.reason == "sticky_hit"
+    assert l2.port == l1.port
+    router.release(l2, ok=True)
+
+    # Turn 3: Dynamic tool growth (e.g. ToolSearch / tool_addition) appends a new tool mid-session
+    t3 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "system": [{"type": "text", "text": "Shared Claude Code prompt"}],
+        "tools": [
+            {"name": "Bash", "input_schema": {"type": "object"}},
+            {"name": "Grep", "input_schema": {"type": "object"}, "cache_control": {"type": "ephemeral"}},
+        ],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "Inspect router bug"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "Checking logs"}]},
+            {"role": "user", "content": [{"type": "text", "text": "Now fix it"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "Found root cause"}]},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Run tests", "cache_control": {"type": "ephemeral"}}
+                ],
+            },
+        ],
+    }
+    l3 = router.acquire("/v1/messages/", t3)
+    assert l3.reason == "sticky_hit"
+    assert l3.port == l1.port
+    router.release(l3, ok=True)
+
+    # Different concurrent Anthropic session with SAME system/tools & static user_id must NOT hotspot!
+    other = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "system": [{"type": "text", "text": "Shared Claude Code prompt"}],
+        "tools": [{"name": "Bash", "input_schema": {"type": "object"}}],
+        "metadata": {"user_id": "static-team-user"},
+        "messages": [{"role": "user", "content": "Unrelated Session Beta"}],
+    }
+    l_other = router.acquire("/v1/messages", other)
+    assert l_other.reason == "least_loaded"
+    assert l_other.port != l1.port
+    router.release(l_other, ok=True)
+
+
+def test_openai_responses_sticky_string_to_list_prompt_cache_key_and_prev_id():
+    router = dp.HyperFlareDualRouter(ports=(30001, 30002), max_inflight=16, max_skew=10)
+
+    # 1. Turn 1 uses short string `input`; Turn 2 expands into canonical list with id/status/input_text
+    r1 = {"model": "DeepSeek-V4.1-Flash-1017", "input": "Fix /v1/responses routing"}
+    l1 = router.acquire("/v1/responses", r1)
+    assert l1.reason == "least_loaded"
+    router.release(l1, ok=True, response_id="resp_turn1_abc")
+
+    r2 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "input": [
+            {
+                "id": "msg_001",
+                "status": "completed",
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Fix /v1/responses routing"}],
+            },
+            {
+                "id": "msg_002",
+                "status": "completed",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Sure, inspecting now."}],
+            },
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Show patch"}],
+            },
+        ],
+    }
+    l2 = router.acquire("/v1/responses", r2)
+    assert l2.reason == "sticky_hit"
+    assert l2.port == l1.port
+    router.release(l2, ok=True, response_id="resp_turn2_def")
+
+    # 2. Stateful `previous_response_id` pins directly to the backend that created resp_turn2_def
+    r3_stateful = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "previous_response_id": "resp_turn2_def",
+        "input": "Completely new short follow-up",
+    }
+    l3 = router.acquire("/v1/responses", r3_stateful)
+    assert l3.reason == "sticky_hit"
+    assert l3.port == l1.port
+    router.release(l3, ok=True)
+
+    # 3. `prompt_cache_key` (Codex CLI) survives history compaction / >64 items
+    codex_t1 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "prompt_cache_key": "codex-session-uuid-999",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": f"step {i}"}]} for i in range(80)],
+    }
+    lc1 = router.acquire("/v1/responses", codex_t1)
+    assert lc1.reason == "least_loaded"
+    router.release(lc1, ok=True)
+
+    codex_compacted = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "prompt_cache_key": "codex-session-uuid-999",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Compacted summary of turns 0..79"}]}],
+    }
+    lc2 = router.acquire("/v1/responses", codex_compacted)
+    assert lc2.reason == "sticky_hit"
+    assert lc2.port == lc1.port
+    router.release(lc2, ok=True)
+
+    # 4. Response ID extraction supports both OpenAI (`resp_...`) and HyperFlare (`resp-...`) in JSON & SSE
+    assert dp.extract_response_id(b'{"id":"resp-738c22cb29b51609-6692","object":"response"}') == "resp-738c22cb29b51609-6692"
+    assert dp.extract_response_id(
+        b'event: response.created\ndata:{"type":"response.created","response":{"id":"resp-sse-1"}}\n\n'
+    ) == "resp-sse-1"
+    assert dp.extract_response_id(
+        b'data: {"type":"response.created","response":{"id":"resp_openai_2"}}\n\n'
+    ) == "resp_openai_2"
+
+
+def test_completions_growing_string_and_session_header_sticky():
+    router = dp.HyperFlareDualRouter(ports=(30001, 30002), max_inflight=16, max_skew=10)
+
+    # /v1/completions with <4096 char growing prompt still matches at 256-char checkpoint
+    prefix = "def fast_kernel(x):\n" + ("    x = x + 1\n" * 25)  # ~370 chars
+    l1 = router.acquire("/v1/completions", {"model": "DeepSeek-V4.1-Flash-1017", "prompt": prefix})
+    assert l1.reason == "least_loaded"
+    router.release(l1, ok=True)
+
+    l2 = router.acquire(
+        "/v1/completions",
+        {"model": "DeepSeek-V4.1-Flash-1017", "prompt": prefix + "    return x * 2\n" * 30},
+    )
+    assert l2.reason == "sticky_hit"
+    assert l2.port == l1.port
+    router.release(l2, ok=True)
+
+    # HTTP session_id header pins even when body changes
+    lh1 = router.acquire(
+        "/v1/chat/completions",
+        {"messages": [{"role": "user", "content": "turn A"}]},
+        headers={"session_id": "sess-header-42"},
+    )
+    router.release(lh1, ok=True)
+    lh2 = router.acquire(
+        "/v1/chat/completions",
+        {"messages": [{"role": "user", "content": "compacted turn B"}]},
+        headers={"Session_Id": "sess-header-42"},
+    )
+    assert lh2.reason == "sticky_hit"
+    assert lh2.port == lh1.port
+    router.release(lh2, ok=True)
