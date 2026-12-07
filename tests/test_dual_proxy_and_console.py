@@ -714,3 +714,58 @@ def test_completions_growing_string_and_session_header_sticky():
     assert lh2.reason == "sticky_hit"
     assert lh2.port == lh1.port
     router.release(lh2, ok=True)
+
+
+def test_dual_router_fallback_no_migrate_hash_miss_and_nokey_rank():
+    # 1. overload_fallback must NOT overwrite LRU session home by default (fallback_migrate=False)
+    r = dp.HyperFlareDualRouter(ports=(30001, 30002), max_inflight=4, max_skew=2)
+    l0 = r.acquire("/v1/chat/completions", {"messages": [{"role": "user", "content": "heavy-session"}]})
+    home_port = l0.port
+    r.release(l0, ok=True)
+
+    # Occupy home_port with 2 inflight requests so skew == 2 triggers overload_fallback
+    b1 = r.acquire("/v1/chat/completions", {"messages": [{"role": "user", "content": "heavy-session"}, {"role": "assistant", "content": "a"}]})
+    b2 = r.acquire("/v1/chat/completions", {"messages": [{"role": "user", "content": "heavy-session"}, {"role": "assistant", "content": "b"}]})
+    assert b1.port == home_port and b2.port == home_port
+
+    spilled = r.acquire(
+        "/v1/chat/completions",
+        {"messages": [{"role": "user", "content": "heavy-session"}, {"role": "assistant", "content": "c"}, {"role": "user", "content": "t2"}]},
+    )
+    assert spilled.reason == "overload_fallback"
+    assert spilled.port != home_port
+    r.release(spilled, ok=True)
+    r.release(b1, ok=True)
+    r.release(b2, ok=True)
+
+    # Next turn returns to original warm home_port instead of migrating!
+    l_next = r.acquire(
+        "/v1/chat/completions",
+        {"messages": [{"role": "user", "content": "heavy-session"}, {"role": "assistant", "content": "c"}, {"role": "user", "content": "t2"}, {"role": "assistant", "content": "d"}, {"role": "user", "content": "t3"}]},
+    )
+    assert l_next.reason == "sticky_hit"
+    assert l_next.port == home_port
+    r.release(l_next, ok=True)
+
+    # 2. miss_policy="hash" keeps concurrent cold bursts and post-restart turns pinned to same port
+    hr = dp.HyperFlareDualRouter(ports=(30001, 30002), max_inflight=16, max_skew=10, miss_policy="hash")
+    p_cold = {"messages": [{"role": "user", "content": "deterministic-root-session"}]}
+    h1 = hr.acquire("/v1/chat/completions", p_cold)
+    h2 = hr.acquire("/v1/chat/completions", p_cold)
+    assert h1.reason == "hash_miss" and h2.reason == "hash_miss"
+    assert h1.port == h2.port
+    hr.release(h1, ok=True)
+    hr.release(h2, ok=True)
+    hr.reset()
+    h3 = hr.acquire(
+        "/v1/chat/completions",
+        {"messages": [{"role": "user", "content": "deterministic-root-session"}, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "next"}]},
+    )
+    assert h3.reason == "hash_miss" and h3.port == h1.port
+    hr.release(h3, ok=True)
+
+    # 3. nokey_rank pins keyless / system-only requests
+    nkr = dp.HyperFlareDualRouter(ports=(30001, 30002), max_inflight=16, max_skew=10, nokey_rank=1)
+    nl = nkr.acquire("/v1/chat/completions", {"messages": [{"role": "system", "content": "sys only"}]})
+    assert nl.reason == "nokey_pinned" and nl.port == 30002
+    nkr.release(nl, ok=True)

@@ -18,6 +18,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -404,6 +405,31 @@ class DualLease:
     released: bool = False
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() not in ("0", "false", "off", "no")
+
+
+def _env_int_signed(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
+
+
+def _env_miss_policy(name: str, default: str = "least_loaded") -> str:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    val = raw.strip().lower()
+    return val if val in ("least_loaded", "hash") else default
+
+
 class HyperFlareDualRouter:
     """Prefix-sticky router for 2xTP4 HyperFlare backends with overload fallback and failover."""
 
@@ -415,6 +441,9 @@ class HyperFlareDualRouter:
         ttl_s: float = 7200.0,
         max_inflight: int = 16,
         max_skew: int = 10,
+        miss_policy: str | None = None,
+        nokey_rank: int | None = None,
+        fallback_migrate: bool | None = None,
         clock=time.monotonic,
     ):
         self.ports = tuple(ports)
@@ -423,6 +452,23 @@ class HyperFlareDualRouter:
         self.ttl_s = ttl_s
         self.max_inflight = max_inflight
         self.max_skew = max_skew
+        raw_policy = (
+            (miss_policy or "").strip().lower()
+            if miss_policy is not None
+            else _env_miss_policy("TF500_PROXY_STICKY_MISS_POLICY", "least_loaded")
+        )
+        self.miss_policy = raw_policy if raw_policy in ("least_loaded", "hash") else "least_loaded"
+        raw_nokey = (
+            nokey_rank
+            if nokey_rank is not None
+            else _env_int_signed("TF500_PROXY_STICKY_NOKEY_RANK", -1)
+        )
+        self.nokey_rank = raw_nokey if 0 <= raw_nokey < self.dp_size else -1
+        self.fallback_migrate = (
+            bool(fallback_migrate)
+            if fallback_migrate is not None
+            else _env_bool("TF500_PROXY_STICKY_FALLBACK_MIGRATE", False)
+        )
         self._clock = clock
         self._lock = threading.Lock()
         self._lru: OrderedDict[bytes, tuple[int, float]] = OrderedDict()
@@ -455,6 +501,14 @@ class HyperFlareDualRouter:
                 best_idx = idx
         self._rr_cursor = (self._rr_cursor + 1) % max(1, n)
         return best_idx
+
+    def _pick_hash_index_locked(self, anchor: bytes, healthy_indices: list[int]) -> int:
+        if len(healthy_indices) == self.dp_size:
+            return int.from_bytes(anchor[:8], "big") % self.dp_size
+        return max(
+            healthy_indices,
+            key=lambda i: _step_hash(anchor, str(self.ports[i]).encode("ascii")),
+        )
 
     def _lookup_longest_locked(self, hashes: list[bytes], now: float) -> int | None:
         for h in reversed(hashes):
@@ -507,6 +561,12 @@ class HyperFlareDualRouter:
             payload, norm_path, headers=headers
         )
         now = self._clock()
+        has_any_key = bool(pinned_keys or primary_hashes or session_keys or fallback_hashes)
+        anchor_key = (
+            session_keys[0]
+            if session_keys
+            else (primary_hashes[0] if primary_hashes else (fallback_hashes[0] if fallback_hashes else None))
+        )
 
         with self._lock:
             hit_idx = self._lookup_longest_locked(pinned_keys, now)
@@ -517,13 +577,13 @@ class HyperFlareDualRouter:
             if hit_idx is None:
                 hit_idx = self._lookup_longest_locked(fallback_hashes, now)
 
+            min_reqs = min(self._inflight_reqs[i] for i in healthy_indices)
             if hit_idx is not None:
                 if hit_idx not in healthy_indices:
                     idx = self._pick_least_loaded_locked(healthy_indices)
                     reason = "failover"
                     self._failovers += 1
                 else:
-                    min_reqs = min(self._inflight_reqs[i] for i in healthy_indices)
                     overloaded = (
                         self._inflight_reqs[hit_idx] >= self.max_inflight
                         or (self._inflight_reqs[hit_idx] - min_reqs) >= self.max_skew
@@ -536,6 +596,34 @@ class HyperFlareDualRouter:
                         idx = hit_idx
                         reason = "sticky_hit"
                         self._hits += 1
+            elif not has_any_key and self.nokey_rank >= 0 and self.nokey_rank in healthy_indices:
+                target = self.nokey_rank
+                overloaded = (
+                    self._inflight_reqs[target] >= self.max_inflight
+                    or (self._inflight_reqs[target] - min_reqs) >= self.max_skew
+                )
+                if overloaded:
+                    idx = self._pick_least_loaded_locked(healthy_indices)
+                    reason = "overload_fallback"
+                    self._overload_fallbacks += 1
+                else:
+                    idx = target
+                    reason = "nokey_pinned"
+                    self._misses += 1
+            elif self.miss_policy == "hash" and anchor_key is not None:
+                target = self._pick_hash_index_locked(anchor_key, healthy_indices)
+                overloaded = (
+                    self._inflight_reqs[target] >= self.max_inflight
+                    or (self._inflight_reqs[target] - min_reqs) >= self.max_skew
+                )
+                if overloaded:
+                    idx = self._pick_least_loaded_locked(healthy_indices)
+                    reason = "overload_fallback"
+                    self._overload_fallbacks += 1
+                else:
+                    idx = target
+                    reason = "hash_miss"
+                    self._misses += 1
             else:
                 idx = self._pick_least_loaded_locked(healthy_indices)
                 reason = "least_loaded"
@@ -565,10 +653,12 @@ class HyperFlareDualRouter:
                 self._inflight_reqs[idx] = max(0, self._inflight_reqs[idx] - 1)
                 self._inflight_tokens[idx] = max(0, self._inflight_tokens[idx] - lease.est_tokens)
                 if ok:
-                    if lease.extra_keys:
-                        self._record_hashes_locked(lease.extra_keys, idx, now)
-                    if lease.hashes:
-                        self._record_hashes_locked(lease.hashes, idx, now)
+                    migrate = (lease.reason != "overload_fallback") or self.fallback_migrate
+                    if migrate:
+                        if lease.extra_keys:
+                            self._record_hashes_locked(lease.extra_keys, idx, now)
+                        if lease.hashes:
+                            self._record_hashes_locked(lease.hashes, idx, now)
                     if isinstance(response_id, str) and response_id.strip():
                         resp_key = _step_hash(b"resp_id:v1", response_id.strip().encode("utf-8"))
                         self._record_hashes_locked([resp_key], idx, now)
@@ -583,6 +673,9 @@ class HyperFlareDualRouter:
                 "dp_size": self.dp_size,
                 "ports": list(self.ports),
                 "healthy_ports": list(healthy_ports) if healthy_ports is not None else list(self.ports),
+                "miss_policy": self.miss_policy,
+                "nokey_rank": self.nokey_rank,
+                "fallback_migrate": self.fallback_migrate,
                 "lru_size": len(self._lru),
                 "inflight_reqs": list(self._inflight_reqs),
                 "hits": self._hits,
