@@ -79,31 +79,34 @@ def make_streaming_router_handler(
             supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "").strip()
             return bool(supplied) and hmac.compare_digest(supplied, api_key)
 
-        def _read_chunked_body(self) -> bytes | None:
-            """Decode a `Transfer-Encoding: chunked` request body; None if malformed or too large."""
+        def _read_chunked_body(self) -> tuple[bytes | None, int]:
+            """Decode a `Transfer-Encoding: chunked` request body; returns `(bytes, 200)` or `(None, 400|413)`."""
             parts: list[bytes] = []
             total = 0
             while True:
                 size_line = self.rfile.readline(1024)
-                if not size_line:
-                    return None
+                if not size_line or not size_line.endswith(b"\n"):
+                    return None, 400
                 try:
                     size = int(size_line.split(b";", 1)[0].strip() or b"x", 16)
                 except ValueError:
-                    return None
-                if size < 0 or total + size > MAX_BODY_BYTES:
-                    return None
+                    return None, 400
+                if size < 0:
+                    return None, 400
+                if total + size > MAX_BODY_BYTES:
+                    return None, 413
                 if size == 0:
                     while True:  # optional trailers up to the blank line
                         trailer = self.rfile.readline(8192)
                         if trailer in (b"\r\n", b"\n", b""):
-                            return b"".join(parts)
+                            return b"".join(parts), 200
                 data = self.rfile.read(size)
                 if len(data) != size:
-                    return None
+                    return None, 400
+                if self.rfile.readline(8) not in (b"\r\n", b"\n"):
+                    return None, 400
                 parts.append(data)
                 total += size
-                self.rfile.readline(8)  # CRLF after each chunk
 
         def do_GET(self):
             self._handle()
@@ -153,9 +156,10 @@ def make_streaming_router_handler(
 
             if raw_length is None and "chunked" in self.headers.get("Transfer-Encoding", "").lower():
                 # Without this a chunked upload was forwarded as an empty body and routed keyless.
-                body = self._read_chunked_body()
+                body, chunk_status = self._read_chunked_body()
                 if body is None:
-                    return self._send_json(400, {"error": "invalid or oversized chunked body"})
+                    err_msg = "request body too large" if chunk_status == 413 else "invalid chunked body"
+                    return self._send_json(chunk_status, {"error": err_msg})
                 body = body or None
             else:
                 body = self.rfile.read(length) if length > 0 else None

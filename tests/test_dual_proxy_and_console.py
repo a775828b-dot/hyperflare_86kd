@@ -1205,3 +1205,57 @@ def test_probe_uses_health_endpoint_not_only_static_models_catalog():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_probe_clears_hf_timeout_grace_after_switching_to_tp8():
+    probe = dp.BackendModeProbe(host="127.0.0.1", tp8_port=30000, hf_ports=PORTS, cache_ttl_s=0.0)
+    states = {30000: "down", 30001: "ok", 30002: "ok"}
+    probe._probe_models = _fake_probe_factory(probe, states)  # type: ignore[method-assign]
+
+    assert probe.detect()["mode"] == "hyperflare-4x2"
+    states[30000] = "ok"
+    states[30001] = states[30002] = "down"
+    assert probe.detect()["mode"] == "tp8-dp8"
+
+    # Switching back: a fresh timeout on HF ports must NOT get stale grace from the old HF session.
+    states[30000] = "down"
+    states[30001] = states[30002] = "timeout"
+    assert probe.detect()["online"] is False
+
+
+def test_standalone_router_rejects_malformed_and_oversized_chunked_body():
+    import socket
+
+    import standalone_4x2_router as sr
+
+    srv_a, port_a, _ = _start_mock_backend("DeepSeek-V4.1-Flash")
+    probe = dp.BackendModeProbe(host="127.0.0.1", tp8_port=0, hf_ports=(port_a,), cache_ttl_s=60.0)
+    router = dp.HyperFlareDualRouter(ports=(port_a,))
+    server = sr.StreamingRouterHTTPServer(("127.0.0.1", 0), sr.make_streaming_router_handler(probe, router))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def send_raw_chunked(wire: bytes) -> bytes:
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=5) as sock:
+            sock.sendall(
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n" + wire
+            )
+            data = b""
+            while chunk := sock.recv(65536):
+                data += chunk
+        return data.partition(b"\r\n\r\n")[0]
+
+    try:
+        # Missing CRLF after chunk payload -> 400
+        head_bad = send_raw_chunked(b"4\r\nabcdBAD0\r\n\r\n")
+        assert head_bad.startswith(b"HTTP/1.0 400"), head_bad
+
+        # Declared chunk larger than MAX_BODY_BYTES -> 413
+        oversized_hex = f"{sr.MAX_BODY_BYTES + 1:x}".encode("ascii")
+        head_big = send_raw_chunked(oversized_hex + b"\r\n")
+        assert head_big.startswith(b"HTTP/1.0 413"), head_big
+    finally:
+        server.shutdown()
+        server.server_close()
+        srv_a.shutdown()
+        srv_a.server_close()

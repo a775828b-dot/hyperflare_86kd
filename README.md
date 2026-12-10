@@ -265,7 +265,7 @@ python3 deploy/standalone_4x2_router.py \
 ## 七、快速验证（纯离线，不影响线上服务）
 
 ```bash
-# 运行全部 36 项离线单测（含 AMD NPS4 interleave、单飞锁防惊群、独立 SSE 流式路由端到端 Mock）
+# 运行全部 38 项离线单测（含 AMD NPS4 interleave、单飞锁防惊群、独立 SSE 流式路由端到端 Mock）
 pytest -v
 ```
 

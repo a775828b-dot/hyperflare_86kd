@@ -961,6 +961,13 @@ class BackendModeProbe:
             headers["Authorization"] = f"Bearer {auth_key}"
         conn = http.client.HTTPConnection(self.host, port, timeout=self.timeout_s)
         try:
+            # Connect first: a busy server accepts TCP and times out on HTTP read,
+            # whereas a connect failure/timeout means the port is unreachable/closed (no grace).
+            conn.connect()
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            return False, ""
+        try:
             # HyperFlare serves `/v1/models` from a static catalog that says nothing about runtime
             # health; `/health` is the real liveness signal (503 once the model runtime is unhealthy).
             # Backends without `/health` (404/405) fall through to the `/v1/models` check alone.
@@ -1010,6 +1017,9 @@ class BackendModeProbe:
             else (False, "")
         )
         if tp8_ok:
+            self._last_hf_live = ()
+            self._timeout_fails.clear()
+            self._timed_out_ports.clear()
             result = {
                 "mode": "tp8-dp8",
                 "host": self.host,
