@@ -251,14 +251,21 @@ python3 deploy/standalone_4x2_router.py \
    - 若上游返回模型名与对外约定的别名不同，必须按 `\n` 行边界缓冲后再替换（见 `LineBufferedModelRewriter`），不可对原始 TCP 块做字符串替换（容易在 JSON 字段中间被切开）。
    - Python `ThreadingHTTPServer` 默认 `request_queue_size = 5`，在 `C=16/32` 突刺下会触发 TCP SYN 丢包重传（卡顿 3–7 秒），务必显式设为 `request_queue_size = 256` + `daemon_threads = True`。
 5. **与旧后端（如 SGLang / vLLM）共存切换时**：
-   - 检测到后端模式或活跃端口集合变化时立即清空前缀 LRU（`router.reset()`）；上游建连失败时主动失效探测缓存并重试一次，确保切换窗口零 `502`。
+   - 仅在**后端模式切换或全部后端离线**时清空前缀 LRU（`router.reset()`）；同一模式下单个端口掉线/恢复**不清表**（存活实例的映射保持有效，指向掉线实例的会话按请求 `failover`）。上游建连失败时主动失效探测缓存并重试一次，确保切换窗口零 `502`。
+   - 探测 `/v1/models` **超时**（实例满载忙）需连续 `--probe-fail-threshold`（默认 `2`）次才摘除；连接被拒 / 非 `200` 立即摘除。
+6. **有状态请求与多 Agent 蜂群**：
+   - `previous_response_id` 与 `/v1/responses/<id>[/cancel|/input_items]` 必须回到持有该响应的实例，**不参与过载回退**（仅实例不健康时才迁移）。
+   - 同一会话键（`x-session-id` / `prompt_cache_key` / Claude Code `metadata.user_id`）下的**全新前缀**（子代理首轮、上下文压缩后）按最少负载分配，会话键只做平局偏好，避免蜂群全部挤到主会话所在实例。
+   - **首条消息相同的多个会话**（同一份任务书派给多个子代理；`/v1/messages` 下系统提示词不参与哈希时尤其常见）：从第二轮起各自只共享首条消息，路由识别为分叉后按负载分散，并只登记各自独有的后续前缀，共享的首条前缀落点不动；深层分叉（如重新生成最后一条回复）仍留在热实例，只有被过载回退时才把自己的后续前缀记到新实例。
+   - 新前缀在**请求进入时**即登记落点（而非流式结束时），并发首轮请求不会被拆到两个实例。
+   - 命中热前缀且请求体估算 ≥ `TF500_PROXY_STICKY_SKEW_EXEMPT_TOKENS`（默认 `32000`，`0` 关闭）的大上下文不受 `max_skew` 影响，仅在 `max_inflight` 硬上限且另一实例仍有余量时回退。
 
 ---
 
 ## 七、快速验证（纯离线，不影响线上服务）
 
 ```bash
-# 运行全部 20 项离线单测（含 AMD NPS4 interleave、单飞锁防惊群、独立 SSE 流式路由端到端 Mock）
+# 运行全部 36 项离线单测（含 AMD NPS4 interleave、单飞锁防惊群、独立 SSE 流式路由端到端 Mock）
 pytest -v
 ```
 

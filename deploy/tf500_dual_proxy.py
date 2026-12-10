@@ -403,6 +403,9 @@ class DualLease:
     est_tokens: int = 1
     tracked: bool = False
     released: bool = False
+    had_home: bool = False
+    n_session_keys: int = 0
+    tail_only: bool = False
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -420,6 +423,15 @@ def _env_int_signed(name: str, default: int) -> int:
         return int(raw.strip())
     except ValueError:
         return default
+
+
+def response_id_from_path(norm_path: str) -> str | None:
+    """Return ``<id>`` for ``/v1/responses/<id>[/...]`` (retrieve / cancel / input_items / delete)."""
+    prefix = "/v1/responses/"
+    if not isinstance(norm_path, str) or not norm_path.startswith(prefix):
+        return None
+    rid = norm_path[len(prefix):].split("/", 1)[0].strip()
+    return rid or None
 
 
 def _env_miss_policy(name: str, default: str = "least_loaded") -> str:
@@ -444,6 +456,7 @@ class HyperFlareDualRouter:
         miss_policy: str | None = None,
         nokey_rank: int | None = None,
         fallback_migrate: bool | None = None,
+        skew_exempt_tokens: int | None = None,
         clock=time.monotonic,
     ):
         self.ports = tuple(ports)
@@ -469,9 +482,18 @@ class HyperFlareDualRouter:
             if fallback_migrate is not None
             else _env_bool("TF500_PROXY_STICKY_FALLBACK_MIGRATE", False)
         )
+        # Warm prefix hits at least this large (est. tokens) ignore `max_skew` and only spill at the
+        # hard `max_inflight` cap: balancing is not worth a full cold re-prefill of a big context.
+        raw_exempt = (
+            skew_exempt_tokens
+            if skew_exempt_tokens is not None
+            else _env_int_signed("TF500_PROXY_STICKY_SKEW_EXEMPT_TOKENS", 32_000)
+        )
+        self.skew_exempt_tokens = max(0, int(raw_exempt))
         self._clock = clock
         self._lock = threading.Lock()
-        self._lru: OrderedDict[bytes, tuple[int, float]] = OrderedDict()
+        # hash -> (backend index, last-seen time, first recorded successor hash in its chain)
+        self._lru: OrderedDict[bytes, tuple[int, float, bytes | None]] = OrderedDict()
         self._inflight_reqs = [0] * self.dp_size
         self._inflight_tokens = [0] * self.dp_size
         self._rr_cursor = 0
@@ -479,6 +501,8 @@ class HyperFlareDualRouter:
         self._misses = 0
         self._overload_fallbacks = 0
         self._failovers = 0
+        self._session_spreads = 0
+        self._branch_spreads = 0
         self._resets = 0
 
     def reset(self) -> None:
@@ -510,28 +534,63 @@ class HyperFlareDualRouter:
             key=lambda i: _step_hash(anchor, str(self.ports[i]).encode("ascii")),
         )
 
-    def _lookup_longest_locked(self, hashes: list[bytes], now: float) -> int | None:
-        for h in reversed(hashes):
+    def _lookup_chain_locked(self, hashes: list[bytes], now: float) -> tuple[int | None, int]:
+        """Longest recorded prefix of a cumulative hash chain -> ``(backend index, position)``."""
+        for pos in range(len(hashes) - 1, -1, -1):
+            h = hashes[pos]
             entry = self._lru.get(h)
             if entry is None:
                 continue
-            idx, ts = entry
+            idx, ts = entry[0], entry[1]
             if now - ts > self.ttl_s:
                 del self._lru[h]
                 continue
             if 0 <= idx < self.dp_size:
                 self._lru.move_to_end(h)
-                return idx
-        return None
+                return idx, pos
+        return None, -1
 
-    def _record_hashes_locked(self, hashes: list[bytes], idx: int, now: float) -> None:
+    def _lookup_longest_locked(self, hashes: list[bytes], now: float) -> int | None:
+        return self._lookup_chain_locked(hashes, now)[0]
+
+    def _record_hashes_locked(self, hashes: list[bytes], idx: int, now: float, *, chain: bool = False) -> None:
+        """Map `hashes` to backend `idx`. With `chain=True` they are one cumulative prefix chain and
+        each entry also remembers its first-seen successor (used to tell a linear continuation
+        from a different conversation branching off the same prefix)."""
         if not hashes or not (0 <= idx < self.dp_size):
             return
-        for h in hashes:
-            self._lru[h] = (idx, now)
+        last = len(hashes) - 1
+        for i, h in enumerate(hashes):
+            prev = self._lru.get(h)
+            succ = prev[2] if prev is not None else None
+            if succ is None and chain and i < last:
+                succ = hashes[i + 1]
+            self._lru[h] = (idx, now, succ)
             self._lru.move_to_end(h)
         while len(self._lru) > self.max_entries:
             self._lru.popitem(last=False)
+
+    def _record_tail_locked(self, hashes: list[bytes], idx: int, now: float) -> None:
+        """Record only the part of a chain that is not known yet, leaving the shared prefix alone."""
+        known = -1
+        for pos in range(len(hashes) - 1, -1, -1):
+            if hashes[pos] in self._lru:
+                known = pos
+                break
+        self._record_hashes_locked(hashes[known + 1:], idx, now, chain=True)
+
+    def _is_branch_locked(self, hashes: list[bytes], pos: int) -> bool:
+        """True when `hashes` leaves its matched prefix along a different path than the one first
+        seen after that prefix, i.e. another conversation that merely shares the opening turns.
+        A first-comer claims the path so concurrent siblings are recognised immediately."""
+        if pos < 0 or pos >= len(hashes) - 1:
+            return False
+        h, nxt = hashes[pos], hashes[pos + 1]
+        idx, ts, succ = self._lru[h]
+        if succ is None:
+            self._lru[h] = (idx, ts, nxt)
+            return False
+        return succ != nxt
 
     def acquire(
         self,
@@ -553,6 +612,14 @@ class HyperFlareDualRouter:
 
         norm_path = path.rstrip("/") if isinstance(path, str) else ""
         if norm_path not in ROUTABLE_PATHS:
+            # `/v1/responses/<id>[/cancel|/input_items]` must reach the backend that owns `<id>`.
+            rid = response_id_from_path(norm_path)
+            if rid is not None:
+                resp_key = _step_hash(b"resp_id:v1", rid.encode("utf-8"))
+                with self._lock:
+                    owner = self._lookup_longest_locked([resp_key], self._clock())
+                if owner is not None and owner in healthy_indices:
+                    return DualLease(index=owner, port=self.ports[owner], reason="pinned_path")
             idx = healthy_indices[0]
             return DualLease(index=idx, port=self.ports[idx], reason="passthrough")
 
@@ -562,72 +629,126 @@ class HyperFlareDualRouter:
         )
         now = self._clock()
         has_any_key = bool(pinned_keys or primary_hashes or session_keys or fallback_hashes)
+        has_prefix = bool(primary_hashes or fallback_hashes)
+        # Deterministic miss anchor: the tool-agnostic first-turn hash is stable for a whole session
+        # and differs per sub-agent, so a swarm sharing one session key does not hash onto one backend.
         anchor_key = (
-            session_keys[0]
-            if session_keys
-            else (primary_hashes[0] if primary_hashes else (fallback_hashes[0] if fallback_hashes else None))
+            fallback_hashes[0]
+            if fallback_hashes
+            else (primary_hashes[0] if primary_hashes else (session_keys[0] if session_keys else None))
         )
 
+        def _over(i: int, min_reqs: int, *, skew: bool = True) -> bool:
+            # The hard cap only justifies a spill while some other backend is still below it.
+            at_cap = self._inflight_reqs[i] >= self.max_inflight and min_reqs < self.max_inflight
+            return at_cap or (skew and (self._inflight_reqs[i] - min_reqs) >= self.max_skew)
+
         with self._lock:
-            hit_idx = self._lookup_longest_locked(pinned_keys, now)
-            if hit_idx is None:
-                hit_idx = self._lookup_longest_locked(primary_hashes, now)
-            if hit_idx is None:
-                hit_idx = self._lookup_longest_locked(session_keys, now)
-            if hit_idx is None:
-                hit_idx = self._lookup_longest_locked(fallback_hashes, now)
+            pinned_idx = self._lookup_longest_locked(pinned_keys, now)
+            prefix_idx, pos = self._lookup_chain_locked(primary_hashes, now)
+            matched_chain = primary_hashes
+            if prefix_idx is None:
+                prefix_idx, pos = self._lookup_chain_locked(fallback_hashes, now)
+                matched_chain = fallback_hashes
+            session_idx = self._lookup_longest_locked(session_keys, now)
+            branch = (
+                pinned_idx is None
+                and prefix_idx is not None
+                and self._is_branch_locked(matched_chain, pos)
+            )
+            # Only the opening turn is shared (e.g. a swarm launched with one identical brief):
+            # there is almost no KV to reuse, so such a branch is placed by load like a new session.
+            root_branch = branch and pos == 0
+            branch_tail = False
 
             min_reqs = min(self._inflight_reqs[i] for i in healthy_indices)
-            if hit_idx is not None:
-                if hit_idx not in healthy_indices:
-                    idx = self._pick_least_loaded_locked(healthy_indices)
-                    reason = "failover"
+            idx: int | None = None
+            reason = ""
+            had_home = False
+            new_prefix = False
+
+            if pinned_idx is not None:
+                # Stateful `previous_response_id`: the state exists on exactly one backend, so
+                # never spill for load. Only an unhealthy owner forces a move.
+                had_home = True
+                if pinned_idx in healthy_indices:
+                    idx, reason = pinned_idx, "sticky_hit"
+                    self._hits += 1
+                else:
+                    idx, reason = self._pick_least_loaded_locked(healthy_indices), "failover"
+                    self._failovers += 1
+            elif root_branch and not (
+                prefix_idx in healthy_indices and self._inflight_reqs[prefix_idx] <= min_reqs
+            ):
+                branch_tail = True
+                idx, reason = self._pick_least_loaded_locked(healthy_indices), "branch_spread"
+                self._branch_spreads += 1
+                self._misses += 1
+            elif prefix_idx is not None:
+                had_home = True
+                branch_tail = branch
+                if prefix_idx not in healthy_indices:
+                    idx, reason = self._pick_least_loaded_locked(healthy_indices), "failover"
                     self._failovers += 1
                 else:
-                    overloaded = (
-                        self._inflight_reqs[hit_idx] >= self.max_inflight
-                        or (self._inflight_reqs[hit_idx] - min_reqs) >= self.max_skew
-                    )
-                    if overloaded:
-                        idx = self._pick_least_loaded_locked(healthy_indices)
-                        reason = "overload_fallback"
+                    big_warm = self.skew_exempt_tokens > 0 and est_tokens >= self.skew_exempt_tokens
+                    if _over(prefix_idx, min_reqs, skew=not big_warm):
+                        idx, reason = self._pick_least_loaded_locked(healthy_indices), "overload_fallback"
                         self._overload_fallbacks += 1
                     else:
-                        idx = hit_idx
-                        reason = "sticky_hit"
+                        idx, reason = prefix_idx, "sticky_hit"
                         self._hits += 1
-            elif not has_any_key and self.nokey_rank >= 0 and self.nokey_rank in healthy_indices:
-                target = self.nokey_rank
-                overloaded = (
-                    self._inflight_reqs[target] >= self.max_inflight
-                    or (self._inflight_reqs[target] - min_reqs) >= self.max_skew
-                )
-                if overloaded:
-                    idx = self._pick_least_loaded_locked(healthy_indices)
-                    reason = "overload_fallback"
+            elif session_idx is not None and not has_prefix:
+                # The session key is the only signal we have: keep the classic hard affinity.
+                had_home = True
+                if session_idx not in healthy_indices:
+                    idx, reason = self._pick_least_loaded_locked(healthy_indices), "failover"
+                    self._failovers += 1
+                elif _over(session_idx, min_reqs):
+                    idx, reason = self._pick_least_loaded_locked(healthy_indices), "overload_fallback"
                     self._overload_fallbacks += 1
                 else:
-                    idx = target
-                    reason = "nokey_pinned"
-                    self._misses += 1
-            elif self.miss_policy == "hash" and anchor_key is not None:
-                target = self._pick_hash_index_locked(anchor_key, healthy_indices)
-                overloaded = (
-                    self._inflight_reqs[target] >= self.max_inflight
-                    or (self._inflight_reqs[target] - min_reqs) >= self.max_skew
-                )
-                if overloaded:
-                    idx = self._pick_least_loaded_locked(healthy_indices)
-                    reason = "overload_fallback"
-                    self._overload_fallbacks += 1
-                else:
-                    idx = target
-                    reason = "hash_miss"
-                    self._misses += 1
+                    idx, reason = session_idx, "sticky_hit"
+                    self._hits += 1
+            elif (
+                session_idx is not None
+                and session_idx in healthy_indices
+                and self._inflight_reqs[session_idx] <= min_reqs
+            ):
+                # Brand-new prefix inside a known session (sub-agent spawn, compaction): no backend
+                # holds its KV yet, so the session key is only a tie-break among least-loaded backends.
+                new_prefix = True
+                idx, reason = session_idx, "sticky_hit"
+                self._hits += 1
             else:
-                idx = self._pick_least_loaded_locked(healthy_indices)
-                reason = "least_loaded"
-                self._misses += 1
+                new_prefix = True
+                if session_idx is not None:
+                    self._session_spreads += 1
+                if not has_any_key and self.nokey_rank >= 0 and self.nokey_rank in healthy_indices:
+                    target, miss_reason = self.nokey_rank, "nokey_pinned"
+                elif self.miss_policy == "hash" and anchor_key is not None:
+                    target, miss_reason = self._pick_hash_index_locked(anchor_key, healthy_indices), "hash_miss"
+                else:
+                    target, miss_reason = None, "least_loaded"
+                if target is not None and _over(target, min_reqs):
+                    idx, reason = self._pick_least_loaded_locked(healthy_indices), "overload_fallback"
+                    self._overload_fallbacks += 1
+                else:
+                    idx = target if target is not None else self._pick_least_loaded_locked(healthy_indices)
+                    reason = miss_reason
+                    self._misses += 1
+
+            if new_prefix:
+                # Register the placement now (not at stream end) so concurrent requests that share
+                # this new prefix follow it instead of being split across backends.
+                self._record_hashes_locked(session_keys, idx, now)
+                self._record_hashes_locked(fallback_hashes, idx, now, chain=True)
+                self._record_hashes_locked(primary_hashes, idx, now, chain=True)
+            elif branch_tail:
+                # A branch owns only its own continuation: pin that to wherever it runs now (home,
+                # spread or overload spill) and leave the shared prefix with its current backend.
+                self._record_tail_locked(fallback_hashes, idx, now)
+                self._record_tail_locked(primary_hashes, idx, now)
 
             self._inflight_reqs[idx] += 1
             self._inflight_tokens[idx] += est_tokens
@@ -640,6 +761,9 @@ class HyperFlareDualRouter:
             extra_keys=session_keys + fallback_hashes,
             est_tokens=est_tokens,
             tracked=True,
+            had_home=had_home,
+            n_session_keys=len(session_keys),
+            tail_only=branch_tail,
         )
 
     def release(self, lease: DualLease | None, ok: bool = True, *, response_id: str | None = None) -> None:
@@ -653,12 +777,20 @@ class HyperFlareDualRouter:
                 self._inflight_reqs[idx] = max(0, self._inflight_reqs[idx] - 1)
                 self._inflight_tokens[idx] = max(0, self._inflight_tokens[idx] - lease.est_tokens)
                 if ok:
-                    migrate = (lease.reason != "overload_fallback") or self.fallback_migrate
+                    # A spill away from an existing warm home is not recorded (next turn returns
+                    # home); a spilled request with no prior home keeps the placement it got.
+                    migrate = (
+                        lease.reason != "overload_fallback"
+                        or self.fallback_migrate
+                        or not lease.had_home
+                    )
+                    if lease.tail_only:
+                        migrate = False  # its own continuation was already pinned at acquire time
                     if migrate:
-                        if lease.extra_keys:
-                            self._record_hashes_locked(lease.extra_keys, idx, now)
-                        if lease.hashes:
-                            self._record_hashes_locked(lease.hashes, idx, now)
+                        n = lease.n_session_keys
+                        self._record_hashes_locked(lease.extra_keys[:n], idx, now)
+                        self._record_hashes_locked(lease.extra_keys[n:], idx, now, chain=True)
+                        self._record_hashes_locked(lease.hashes, idx, now, chain=True)
                     if isinstance(response_id, str) and response_id.strip():
                         resp_key = _step_hash(b"resp_id:v1", response_id.strip().encode("utf-8"))
                         self._record_hashes_locked([resp_key], idx, now)
@@ -676,6 +808,9 @@ class HyperFlareDualRouter:
                 "miss_policy": self.miss_policy,
                 "nokey_rank": self.nokey_rank,
                 "fallback_migrate": self.fallback_migrate,
+                "skew_exempt_tokens": self.skew_exempt_tokens,
+                "session_spreads": self._session_spreads,
+                "branch_spreads": self._branch_spreads,
                 "lru_size": len(self._lru),
                 "inflight_reqs": list(self._inflight_reqs),
                 "hits": self._hits,
@@ -790,6 +925,7 @@ class BackendModeProbe:
         tp8_key_fn=None,
         cache_ttl_s: float = 3.0,
         timeout_s: float = 2.0,
+        fail_threshold: int = 2,
         clock=time.monotonic,
     ):
         self.host = host
@@ -805,10 +941,17 @@ class BackendModeProbe:
         self._cached_at = 0.0
         self._cached: dict | None = None
         self._last_live_key: tuple[str, tuple[int, ...]] | None = None
+        # A live HyperFlare port that merely times out (busy under load) is only dropped after
+        # `fail_threshold` consecutive probe timeouts; refused connections / non-200 drop at once.
+        self.fail_threshold = max(1, int(fail_threshold))
+        self._timeout_fails: dict[int, int] = {}
+        self._timed_out_ports: set[int] = set()
+        self._last_hf_live: tuple[int, ...] = ()
+        self._last_hf_model = ""
         self._on_switch_callbacks: list = []
 
     def on_backend_switch(self, callback) -> None:
-        """Register a zero-arg callback (e.g. router.reset) invoked on mode switch or restart."""
+        """Register a zero-arg callback (e.g. router.reset) invoked on mode switch or full outage."""
         with self._lock:
             self._on_switch_callbacks.append(callback)
 
@@ -818,6 +961,15 @@ class BackendModeProbe:
             headers["Authorization"] = f"Bearer {auth_key}"
         conn = http.client.HTTPConnection(self.host, port, timeout=self.timeout_s)
         try:
+            # HyperFlare serves `/v1/models` from a static catalog that says nothing about runtime
+            # health; `/health` is the real liveness signal (503 once the model runtime is unhealthy).
+            # Backends without `/health` (404/405) fall through to the `/v1/models` check alone.
+            conn.request("GET", "/health", headers=headers)
+            health = conn.getresponse()
+            health.read()
+            if health.status >= 500:
+                return False, ""
+            conn.close()
             conn.request("GET", "/v1/models", headers=headers)
             resp = conn.getresponse()
             raw = resp.read()
@@ -831,6 +983,9 @@ class BackendModeProbe:
             except ValueError:
                 pass
             return True, ""
+        except TimeoutError:
+            self._timed_out_ports.add(port)
+            return False, ""
         except (OSError, http.client.HTTPException):
             return False, ""
         finally:
@@ -869,11 +1024,23 @@ class BackendModeProbe:
             live_hf: list[int] = []
             hf_model = ""
             for p in self.hf_ports:
+                self._timed_out_ports.discard(p)
                 ok, model_id = self._probe_models(p, auth_key=None)
                 if ok:
+                    self._timeout_fails[p] = 0
                     live_hf.append(p)
                     if not hf_model and model_id:
                         hf_model = model_id
+                    continue
+                fails = self._timeout_fails.get(p, 0) + 1
+                self._timeout_fails[p] = fails
+                if p in self._timed_out_ports and p in self._last_hf_live and fails < self.fail_threshold:
+                    live_hf.append(p)  # busy, not dead: keep routing to it for now
+            if not hf_model and live_hf:
+                hf_model = self._last_hf_model
+            self._last_hf_live = tuple(live_hf)
+            if hf_model:
+                self._last_hf_model = hf_model
             if live_hf:
                 result = {
                     "mode": "hyperflare-4x2",
@@ -902,7 +1069,9 @@ class BackendModeProbe:
             self._cached = result
             self._cached_at = self._clock()
             new_key = (result["mode"], tuple(result["ports"])) if result["online"] else None
-            if new_key is not None and self._last_live_key is not None and new_key != self._last_live_key:
+            # Same mode with a different live-port subset is NOT a switch: mappings to the surviving
+            # backend stay valid, and mappings to the dropped one fail over per request.
+            if new_key is not None and self._last_live_key is not None and new_key[0] != self._last_live_key[0]:
                 callbacks = list(self._on_switch_callbacks)
             elif new_key is None and self._last_live_key is not None:
                 callbacks = list(self._on_switch_callbacks)

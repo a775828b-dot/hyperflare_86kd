@@ -79,6 +79,32 @@ def make_streaming_router_handler(
             supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "").strip()
             return bool(supplied) and hmac.compare_digest(supplied, api_key)
 
+        def _read_chunked_body(self) -> bytes | None:
+            """Decode a `Transfer-Encoding: chunked` request body; None if malformed or too large."""
+            parts: list[bytes] = []
+            total = 0
+            while True:
+                size_line = self.rfile.readline(1024)
+                if not size_line:
+                    return None
+                try:
+                    size = int(size_line.split(b";", 1)[0].strip() or b"x", 16)
+                except ValueError:
+                    return None
+                if size < 0 or total + size > MAX_BODY_BYTES:
+                    return None
+                if size == 0:
+                    while True:  # optional trailers up to the blank line
+                        trailer = self.rfile.readline(8192)
+                        if trailer in (b"\r\n", b"\n", b""):
+                            return b"".join(parts)
+                data = self.rfile.read(size)
+                if len(data) != size:
+                    return None
+                parts.append(data)
+                total += size
+                self.rfile.readline(8)  # CRLF after each chunk
+
         def do_GET(self):
             self._handle()
 
@@ -125,7 +151,14 @@ def make_streaming_router_handler(
             if length < 0 or length > MAX_BODY_BYTES:
                 return self._send_json(413, {"error": "request body too large"})
 
-            body = self.rfile.read(length) if length > 0 else None
+            if raw_length is None and "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                # Without this a chunked upload was forwarded as an empty body and routed keyless.
+                body = self._read_chunked_body()
+                if body is None:
+                    return self._send_json(400, {"error": "invalid or oversized chunked body"})
+                body = body or None
+            else:
+                body = self.rfile.read(length) if length > 0 else None
             payload = None
             if body:
                 try:
@@ -280,6 +313,10 @@ def main() -> int:
     ap.add_argument("--api-key", default=os.environ.get("ROUTER_API_KEY", ""))
     ap.add_argument("--api-key-file", default=os.environ.get("ROUTER_API_KEY_FILE", ""))
     ap.add_argument("--probe-ttl-s", type=float, default=5.0)
+    ap.add_argument("--probe-fail-threshold", type=int, default=2,
+                    help="consecutive /v1/models timeouts before a live backend is dropped")
+    ap.add_argument("--miss-policy", choices=("least_loaded", "hash"), default=None,
+                    help="placement of new sessions (default: env TF500_PROXY_STICKY_MISS_POLICY or least_loaded)")
     args = ap.parse_args()
 
     ports = tuple(int(x.strip()) for x in args.ports.split(",") if x.strip())
@@ -295,11 +332,13 @@ def main() -> int:
         tp8_port=0,  # Disabled in standalone HyperFlare-only mode
         hf_ports=ports,
         cache_ttl_s=args.probe_ttl_s,
+        fail_threshold=args.probe_fail_threshold,
     )
     router = dp.HyperFlareDualRouter(
         ports=ports,
         max_inflight=args.max_inflight,
         max_skew=args.max_skew,
+        miss_policy=args.miss_policy,
     )
     probe.on_backend_switch(router.reset)
 

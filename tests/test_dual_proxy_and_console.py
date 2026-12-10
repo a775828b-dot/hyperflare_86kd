@@ -723,9 +723,9 @@ def test_dual_router_fallback_no_migrate_hash_miss_and_nokey_rank():
     home_port = l0.port
     r.release(l0, ok=True)
 
-    # Occupy home_port with 2 inflight requests so skew == 2 triggers overload_fallback
-    b1 = r.acquire("/v1/chat/completions", {"messages": [{"role": "user", "content": "heavy-session"}, {"role": "assistant", "content": "a"}]})
-    b2 = r.acquire("/v1/chat/completions", {"messages": [{"role": "user", "content": "heavy-session"}, {"role": "assistant", "content": "b"}]})
+    # Occupy home_port with 2 unrelated inflight requests so skew == 2 triggers overload_fallback
+    b1 = r.acquire("/v1/chat/completions", {"messages": [{"role": "user", "content": "filler-1"}]}, healthy_ports=(home_port,))
+    b2 = r.acquire("/v1/chat/completions", {"messages": [{"role": "user", "content": "filler-2"}]}, healthy_ports=(home_port,))
     assert b1.port == home_port and b2.port == home_port
 
     spilled = r.acquire(
@@ -752,7 +752,8 @@ def test_dual_router_fallback_no_migrate_hash_miss_and_nokey_rank():
     p_cold = {"messages": [{"role": "user", "content": "deterministic-root-session"}]}
     h1 = hr.acquire("/v1/chat/completions", p_cold)
     h2 = hr.acquire("/v1/chat/completions", p_cold)
-    assert h1.reason == "hash_miss" and h2.reason == "hash_miss"
+    # The first placement is registered at acquire time, so the concurrent twin follows it as a hit.
+    assert h1.reason == "hash_miss" and h2.reason == "sticky_hit"
     assert h1.port == h2.port
     hr.release(h1, ok=True)
     hr.release(h2, ok=True)
@@ -769,3 +770,438 @@ def test_dual_router_fallback_no_migrate_hash_miss_and_nokey_rank():
     nl = nkr.acquire("/v1/chat/completions", {"messages": [{"role": "system", "content": "sys only"}]})
     assert nl.reason == "nokey_pinned" and nl.port == 30002
     nkr.release(nl, ok=True)
+
+
+# --------------------------------------------------------------------------------------------
+# Wrong-replica regressions: stateful pins, probe flaps, first-turn races and sub-agent swarms
+# --------------------------------------------------------------------------------------------
+
+PORTS = (30001, 30002)
+
+
+def _chat(*contents: str) -> dict:
+    roles = ("user", "assistant")
+    return {"messages": [{"role": roles[i % 2], "content": c} for i, c in enumerate(contents)]}
+
+
+def _hold(router, n: int, port: int, tag: str):
+    """Park `n` unrelated in-flight requests on `port`."""
+    return [
+        router.acquire("/v1/chat/completions", _chat(f"{tag} filler {i}"), healthy_ports=(port,))
+        for i in range(n)
+    ]
+
+
+def test_previous_response_id_never_spills_on_overload():
+    r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=4, max_skew=2)
+    first = r.acquire("/v1/responses", {"input": "stateful opening question"}, healthy_ports=(30002,))
+    r.release(first, ok=True, response_id="resp_owned_by_2")
+
+    held = _hold(r, 6, 30002, "pin")  # owner is past both max_skew and max_inflight
+    follow = r.acquire("/v1/responses", {"input": "next", "previous_response_id": "resp_owned_by_2"})
+    assert (follow.port, follow.reason) == (30002, "sticky_hit")
+    assert r.stats()["overload_fallbacks"] == 0
+    r.release(follow, ok=True)
+    for h in held:
+        r.release(h)
+
+    # Only an unhealthy owner moves a pinned request.
+    moved = r.acquire(
+        "/v1/responses",
+        {"input": "again", "previous_response_id": "resp_owned_by_2"},
+        healthy_ports=(30001,),
+    )
+    assert (moved.port, moved.reason) == (30001, "failover")
+
+
+def test_response_id_subpaths_route_to_owning_backend():
+    r = dp.HyperFlareDualRouter(ports=PORTS)
+    first = r.acquire("/v1/responses", {"input": "stored response please"}, healthy_ports=(30002,))
+    r.release(first, ok=True, response_id="resp-on-2")
+
+    for path in ("/v1/responses/resp-on-2", "/v1/responses/resp-on-2/cancel", "/v1/responses/resp-on-2/input_items/"):
+        lease = r.acquire(path, None)
+        assert (lease.port, lease.reason, lease.tracked) == (30002, "pinned_path", False), path
+
+    # Unknown id, dead owner and unrelated paths keep the plain passthrough.
+    assert r.acquire("/v1/responses/resp-unknown", None).reason == "passthrough"
+    assert r.acquire("/v1/responses/resp-on-2", None, healthy_ports=(30001,)).port == 30001
+    assert r.acquire("/v1/embeddings", None).reason == "passthrough"
+    assert r.stats()["inflight_reqs"] == [0, 0]
+
+
+def _fake_probe_factory(probe, states: dict):
+    """states[port] in {"ok", "timeout", "down"}; mirrors what `_probe_models` reports."""
+
+    def fake(port: int, auth_key: str | None = None):
+        st = states.get(port, "down")
+        if st == "ok":
+            return True, "DeepSeek-V4.1-Flash"
+        if st == "timeout":
+            probe._timed_out_ports.add(port)
+        return False, ""
+
+    return fake
+
+
+def test_probe_timeout_flap_keeps_backend_and_sticky_table():
+    probe = dp.BackendModeProbe(host="127.0.0.1", tp8_port=0, hf_ports=PORTS, cache_ttl_s=0.0)
+    states = {30001: "ok", 30002: "ok"}
+    probe._probe_models = _fake_probe_factory(probe, states)  # type: ignore[method-assign]
+    router = dp.HyperFlareDualRouter(ports=PORTS)
+    probe.on_backend_switch(router.reset)
+
+    homes = {}
+    for i in range(12):
+        lease = router.acquire("/v1/chat/completions", _chat(f"flap session {i}"), healthy_ports=probe.detect()["ports"])
+        homes[i] = lease.port
+        router.release(lease)
+    assert set(homes.values()) == set(PORTS)
+
+    # One busy-timeout on :30002 is tolerated; the second consecutive one drops it.
+    states[30002] = "timeout"
+    assert probe.detect()["ports"] == [30001, 30002]
+    assert probe.detect()["ports"] == [30001]
+    states[30002] = "ok"
+    assert probe.detect()["ports"] == [30001, 30002]
+    assert router.stats()["resets"] == 0
+
+    # After the flap every warm session is still routed to its original backend.
+    for i in reversed(range(12)):
+        lease = router.acquire(
+            "/v1/chat/completions", _chat(f"flap session {i}", "a", "turn 2"), healthy_ports=probe.detect()["ports"]
+        )
+        assert (lease.port, lease.reason) == (homes[i], "sticky_hit")
+        router.release(lease)
+
+
+def test_probe_refused_drops_immediately_and_full_outage_or_mode_switch_resets():
+    probe = dp.BackendModeProbe(host="127.0.0.1", tp8_port=30000, hf_ports=PORTS, cache_ttl_s=0.0)
+    states = {30000: "down", 30001: "ok", 30002: "ok"}
+    probe._probe_models = _fake_probe_factory(probe, states)  # type: ignore[method-assign]
+    resets = []
+    probe.on_backend_switch(lambda: resets.append(1))
+
+    assert probe.detect()["ports"] == [30001, 30002]
+    states[30002] = "down"  # refused / non-200: no grace period
+    assert probe.detect()["ports"] == [30001]
+    assert resets == []  # losing one of two ports is not a switch
+
+    states[30001] = "down"
+    assert probe.detect()["online"] is False
+    assert len(resets) == 1  # full outage
+
+    states[30001] = states[30002] = "ok"
+    assert probe.detect()["mode"] == "hyperflare-4x2"
+    states[30000] = "ok"
+    assert probe.detect()["mode"] == "tp8-dp8"
+    assert len(resets) == 2  # mode switch
+
+
+def test_probe_real_socket_timeout_is_debounced():
+    import socket
+
+    hung = socket.socket()
+    hung.bind(("127.0.0.1", 0))
+    hung.listen(8)  # accepts the TCP handshake but never answers -> read timeout
+    srv, live_port, _ = _start_mock_backend("DeepSeek-V4.1-Flash")
+    hung_port = hung.getsockname()[1]
+    try:
+        probe = dp.BackendModeProbe(
+            host="127.0.0.1", tp8_port=0, hf_ports=(live_port, hung_port), cache_ttl_s=0.0, timeout_s=0.2
+        )
+        # Never seen alive: a timing-out port gets no grace.
+        assert probe.detect()["ports"] == [live_port]
+        probe._last_hf_live = (live_port, hung_port)  # pretend it was serving a moment ago
+        probe._timeout_fails[hung_port] = 0
+        assert probe.detect()["ports"] == [live_port, hung_port]
+        assert probe.detect()["ports"] == [live_port]
+    finally:
+        hung.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_concurrent_first_turn_requests_share_one_backend():
+    r = dp.HyperFlareDualRouter(ports=PORTS)
+    opening = _chat("brand new session, first message")
+    a = r.acquire("/v1/chat/completions", opening)
+    b = r.acquire("/v1/chat/completions", opening)  # arrives while `a` is still streaming
+    c = r.acquire("/v1/chat/completions", _chat("brand new session, first message", "partial", "follow"))
+    assert a.reason == "least_loaded"
+    assert (b.port, b.reason) == (a.port, "sticky_hit")
+    assert (c.port, c.reason) == (a.port, "sticky_hit")
+
+
+def test_swarm_subagents_spread_instead_of_piling_on_main_session_backend():
+    r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=16, max_skew=10)
+    hdr = {"x-session-id": "swarm-session"}
+    main = ["main task"]
+    lease = r.acquire("/v1/chat/completions", _chat(*main), headers=hdr, raw_len=400_000)
+    home = lease.port
+    r.release(lease)
+
+    subs = [r.acquire("/v1/chat/completions", _chat(f"sub-agent {i} brief"), headers=hdr) for i in range(16)]
+    split = [sum(s.port == p for s in subs) for p in PORTS]
+    assert split == [8, 8]
+    assert r.stats()["overload_fallbacks"] == 0
+
+    # The main session returns while the swarm is in flight: it must stay on its warm backend.
+    main += ["delegating", "sub-agent 0 reported"]
+    back = r.acquire("/v1/chat/completions", _chat(*main), headers=hdr, raw_len=400_000)
+    assert (back.port, back.reason) == (home, "sticky_hit")
+    r.release(back)
+
+    # Every sub-agent keeps its own backend on later turns, in any arrival order.
+    first_ports = [s.port for s in subs]
+    for s in subs:
+        r.release(s)
+    turn2 = [
+        r.acquire("/v1/chat/completions", _chat(f"sub-agent {i} brief", "ok", "tool result"), headers=hdr)
+        for i in reversed(range(16))
+    ]
+    assert [t.port for t in turn2] == list(reversed(first_ports))
+    assert all(t.reason == "sticky_hit" for t in turn2)
+
+
+def test_session_key_still_wins_ties_and_keyless_bodies():
+    r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=16, max_skew=10)
+    hdr = {"x-session-id": "s-1"}
+    first = r.acquire("/v1/chat/completions", _chat("opening"), headers=hdr, healthy_ports=(30002,))
+    r.release(first)
+
+    # Idle cluster + rewritten history: the session's backend is preferred (tie-break).
+    compacted = r.acquire("/v1/chat/completions", _chat("compacted summary"), headers=hdr)
+    assert (compacted.port, compacted.reason) == (30002, "sticky_hit")
+    r.release(compacted)
+
+    # No prefix hashes at all (short completion prompt): the session key stays a hard pin under load.
+    held = _hold(r, 3, 30002, "tie")
+    short = r.acquire("/v1/completions", {"prompt": "hi"}, headers=hdr)
+    assert (short.port, short.reason) == (30002, "sticky_hit")
+    for h in held + [short]:
+        r.release(h)
+
+
+def test_large_warm_context_ignores_skew_but_respects_hard_cap():
+    def warm_router(**kw):
+        r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=16, max_skew=4, **kw)
+        lease = r.acquire("/v1/chat/completions", _chat("big ctx"), healthy_ports=(30001,))
+        r.release(lease)
+        return r
+
+    turn2 = _chat("big ctx", "a", "u2")
+
+    r = warm_router()
+    held = _hold(r, 6, 30001, "skew")  # skew 6 >= max_skew 4
+    small = r.acquire("/v1/chat/completions", turn2, raw_len=4_000)
+    assert small.reason == "overload_fallback" and small.port == 30002
+    r.release(small)
+    big = r.acquire("/v1/chat/completions", turn2, raw_len=400_000)  # ~100K tokens
+    assert (big.port, big.reason) == (30001, "sticky_hit")
+    r.release(big)
+
+    held += _hold(r, 10, 30001, "cap")  # 16 in flight == max_inflight
+    capped = r.acquire("/v1/chat/completions", turn2, raw_len=400_000)
+    assert capped.reason == "overload_fallback" and capped.port == 30002
+
+    # Both backends saturated: spilling buys nothing, so the warm backend keeps the session.
+    held += _hold(r, 16, 30002, "full")
+    assert r.acquire("/v1/chat/completions", turn2, raw_len=4_000).port == 30001
+    for h in held:
+        r.release(h)
+
+    off = warm_router(skew_exempt_tokens=0)
+    held = _hold(off, 6, 30001, "off")
+    assert off.acquire("/v1/chat/completions", turn2, raw_len=400_000).reason == "overload_fallback"
+
+
+def test_spilled_new_session_keeps_its_first_backend():
+    r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=16, max_skew=2, miss_policy="hash")
+    probe_payload = _chat("homeless session opening")
+    natural = dp.HyperFlareDualRouter(ports=PORTS, miss_policy="hash").acquire("/v1/chat/completions", probe_payload).port
+    other = PORTS[1 - PORTS.index(natural)]
+
+    held = _hold(r, 3, natural, "spill")
+    spilled = r.acquire("/v1/chat/completions", probe_payload)
+    assert (spilled.port, spilled.reason, spilled.had_home) == (other, "overload_fallback", False)
+    r.release(spilled)
+    for h in held:
+        r.release(h)
+
+    nxt = r.acquire("/v1/chat/completions", _chat("homeless session opening", "a", "u2"))
+    assert (nxt.port, nxt.reason) == (other, "sticky_hit")
+
+
+def test_hash_miss_policy_spreads_swarm_sharing_one_session_key():
+    r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=64, max_skew=64, miss_policy="hash")
+    hdr = {"x-session-id": "one-session"}
+    r.release(r.acquire("/v1/chat/completions", _chat("main"), headers=hdr))
+    ports = {
+        r.acquire("/v1/chat/completions", _chat(f"hash sub-agent {i}"), headers=hdr).port for i in range(24)
+    }
+    assert ports == set(PORTS)
+
+
+def test_standalone_router_accepts_chunked_request_body_and_keeps_sticky():
+    import socket
+
+    import standalone_4x2_router as sr
+
+    srv_a, port_a, recv_a = _start_mock_backend("DeepSeek-V4.1-Flash")
+    srv_b, port_b, recv_b = _start_mock_backend("DeepSeek-V4.1-Flash")
+    probe = dp.BackendModeProbe(host="127.0.0.1", tp8_port=0, hf_ports=(port_a, port_b), cache_ttl_s=60.0)
+    router = dp.HyperFlareDualRouter(ports=(port_a, port_b))
+    server = sr.StreamingRouterHTTPServer(("127.0.0.1", 0), sr.make_streaming_router_handler(probe, router))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def post_chunked(payload: dict) -> tuple[bytes, bytes]:
+        raw = json.dumps(payload).encode()
+        cut = len(raw) // 2
+        wire = b"".join(b"%x\r\n%s\r\n" % (len(c), c) for c in (raw[:cut], raw[cut:])) + b"0\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=5) as sock:
+            sock.sendall(
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n" + wire
+            )
+            data = b""
+            while chunk := sock.recv(65536):
+                data += chunk
+        head, _, body = data.partition(b"\r\n\r\n")
+        return head, body
+
+    try:
+        msgs = [{"role": "user", "content": "chunked session opening"}]
+        head1, body1 = post_chunked({"model": "DeepSeek-V4.1-Flash", "messages": msgs})
+        assert head1.startswith(b"HTTP/1.0 200"), head1
+        first_port = json.loads(body1)["backend_port"]
+        got = (recv_a if first_port == port_a else recv_b)[-1]
+        assert got["body"]["messages"] == msgs  # the body really reached the backend
+
+        msgs = msgs + [{"role": "assistant", "content": "a"}, {"role": "user", "content": "turn 2"}]
+        head2, body2 = post_chunked({"model": "DeepSeek-V4.1-Flash", "messages": msgs})
+        assert json.loads(body2)["backend_port"] == first_port
+        assert b"X-HF-Route: sticky_hit" in head2
+    finally:
+        server.shutdown()
+        server.server_close()
+        for s_ in (srv_a, srv_b):
+            s_.shutdown()
+            s_.server_close()
+
+
+def test_agents_sharing_identical_first_message_settle_on_their_own_backend():
+    r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=32, max_skew=20)
+    brief = "identical brief handed to every sub-agent"
+    n = 16  # below max_skew, so the identical first turn is not spilled
+
+    # Turn 1 is byte-identical for everyone, so all of it legitimately lands on one backend.
+    first = [r.acquire("/v1/chat/completions", _chat(brief)) for _ in range(n)]
+    assert {lease.port for lease in first} == {first[0].port}
+    for lease in first:
+        r.release(lease)
+
+    def turn(i: int, k: int) -> dict:
+        extra: list[str] = []
+        for j in range(k):
+            extra += [f"agent {i} answer {j}", f"agent {i} tool result {j}"]
+        return _chat(brief, *extra)
+
+    # Turn 2: answers diverge. The agents arrive concurrently and must spread, not pile up.
+    second = [r.acquire("/v1/chat/completions", turn(i, 1)) for i in range(n)]
+    assert [sum(lease.port == p for lease in second) for p in PORTS] == [n // 2, n // 2]
+    assert r.stats()["overload_fallbacks"] == 0
+    assert r.stats()["branch_spreads"] >= n // 2 - 1
+    homes = [lease.port for lease in second]
+    for lease in second:
+        r.release(lease)
+
+    # Later turns: every agent stays on the backend its own continuation was pinned to,
+    # whatever the arrival order and whoever wrote the shared first-message entry last.
+    for k in (2, 3, 4):
+        order = list(range(n))
+        if k % 2:
+            order.reverse()
+        leases = {i: r.acquire("/v1/chat/completions", turn(i, k)) for i in order}
+        assert [leases[i].port for i in range(n)] == homes
+        assert all(lease.reason == "sticky_hit" for lease in leases.values())
+        for lease in leases.values():
+            r.release(lease)
+
+
+def test_branch_spilled_by_overload_keeps_spill_backend_but_linear_session_returns_home():
+    r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=16, max_skew=2)
+    base = ["shared opening", "shared answer", "shared follow-up"]  # a deep (non-root) shared prefix
+    lease = r.acquire("/v1/chat/completions", _chat(*base), healthy_ports=(30001,))
+    r.release(lease)
+    linear = r.acquire("/v1/chat/completions", _chat(*base, "A1", "A2"))
+    assert (linear.port, linear.reason) == (30001, "sticky_hit")
+    r.release(linear)
+
+    held = _hold(r, 3, 30001, "deep")
+    # A sibling conversation branching off the same 3-message prefix is spilled...
+    fork = r.acquire("/v1/chat/completions", _chat(*base, "B1", "B2"))
+    assert (fork.port, fork.reason, fork.tail_only) == (30002, "overload_fallback", True)
+    # ...and so is the original conversation's next turn.
+    spilled = r.acquire("/v1/chat/completions", _chat(*base, "A1", "A2", "A3", "A4"))
+    assert (spilled.port, spilled.reason, spilled.tail_only) == (30002, "overload_fallback", False)
+    for h in held + [fork, spilled]:
+        r.release(h)
+
+    # The fork has no other home: it stays where it was spilled.
+    fork_next = r.acquire("/v1/chat/completions", _chat(*base, "B1", "B2", "B3", "B4"))
+    assert (fork_next.port, fork_next.reason) == (30002, "sticky_hit")
+    # The linear session returns to its warm home, and the shared prefix never moved.
+    linear_next = r.acquire("/v1/chat/completions", _chat(*base, "A1", "A2", "A3", "A4", "A5", "A6"))
+    assert (linear_next.port, linear_next.reason) == (30001, "sticky_hit")
+    assert r.acquire("/v1/chat/completions", _chat(*base)).port == 30001
+
+
+def test_regenerated_reply_deep_in_one_conversation_stays_on_warm_backend():
+    r = dp.HyperFlareDualRouter(ports=PORTS, max_inflight=16, max_skew=10)
+    convo = ["q1", "a1", "q2", "a2", "q3"]
+    r.release(r.acquire("/v1/chat/completions", _chat(*convo), healthy_ports=(30002,)))
+    r.release(r.acquire("/v1/chat/completions", _chat(*convo, "a3", "q4")))
+    busy = _hold(r, 2, 30002, "regen")  # home is busier than the other backend, but not overloaded
+
+    # Edit of the last question / regenerate: a branch, but with a large shared prefix -> stay warm.
+    regen = r.acquire("/v1/chat/completions", _chat(*convo, "a3-regenerated", "q4-edited"))
+    assert (regen.port, regen.reason) == (30002, "sticky_hit")
+    assert r.stats()["branch_spreads"] == 0
+    for h in busy + [regen]:
+        r.release(h)
+
+
+def test_probe_uses_health_endpoint_not_only_static_models_catalog():
+    state = {"health": 200}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/health":
+                code, body = state["health"], b'{"status":"ok"}'
+            elif self.path == "/v1/models":
+                code, body = 200, b'{"data":[{"id":"DeepSeek-V4.1-Flash"}]}'  # static, always 200
+            else:
+                code, body = 404, b"{}"
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    try:
+        probe = dp.BackendModeProbe(host="127.0.0.1", tp8_port=0, hf_ports=(port,), cache_ttl_s=0.0)
+        assert probe.detect()["ports"] == [port]
+        assert probe.detect()["upstream_model"] == "DeepSeek-V4.1-Flash"
+        state["health"] = 503  # runtime unhealthy while the model catalog still answers 200
+        assert probe.detect()["online"] is False
+        state["health"] = 404  # backend without /health: fall back to /v1/models
+        assert probe.detect()["ports"] == [port]
+    finally:
+        srv.shutdown()
+        srv.server_close()
