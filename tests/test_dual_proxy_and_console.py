@@ -1259,3 +1259,61 @@ def test_standalone_router_rejects_malformed_and_oversized_chunked_body():
         server.server_close()
         srv_a.shutdown()
         srv_a.server_close()
+
+
+def test_anthropic_top_level_system_and_responses_instructions_isolation():
+    """Top-level Anthropic `system` and OpenAI `/v1/responses` `instructions` must separate projects
+    sharing identical short user turns, while ignoring rolling `cache_control` mutations."""
+    msg_proj_a_t1 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "system": [{"type": "text", "text": "You work on Repo Alpha", "cache_control": {"type": "ephemeral"}}],
+        "messages": [{"role": "user", "content": "continue"}],
+    }
+    msg_proj_a_t2 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "system": "You work on Repo Alpha",
+        "messages": [
+            {"role": "user", "content": "continue"},
+            {"role": "assistant", "content": "Done step 1."},
+            {"role": "user", "content": "next"},
+        ],
+    }
+    msg_proj_b_t1 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "system": "You work on Repo Beta",
+        "messages": [{"role": "user", "content": "continue"}],
+    }
+    ha1 = dp.extract_prefix_hashes(msg_proj_a_t1, "/v1/messages")
+    ha2 = dp.extract_prefix_hashes(msg_proj_a_t2, "/v1/messages")
+    hb1 = dp.extract_prefix_hashes(msg_proj_b_t1, "/v1/messages")
+    assert ha1 and ha2 and hb1
+    assert ha1[0] == ha2[0], "Same Anthropic system (str vs block+cache_control) must stay sticky across turns"
+    assert ha1[0] != hb1[0], "Different Anthropic top-level `system` prompts must not collide on short user turn"
+
+    # OpenAI /v1/responses top-level `instructions`
+    resp_a = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "instructions": "Project Alpha assistant",
+        "input": "run tests",
+    }
+    resp_a_t2 = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "instructions": "Project Alpha assistant",
+        "input": [
+            {"role": "user", "content": "run tests"},
+            {"role": "assistant", "content": "All passed."},
+            {"role": "user", "content": "summarize"},
+        ],
+    }
+    resp_b = {
+        "model": "DeepSeek-V4.1-Flash-1017",
+        "instructions": "Project Beta assistant",
+        "input": "run tests",
+    }
+    ra1 = dp.extract_prefix_hashes(resp_a, "/v1/responses")
+    ra2 = dp.extract_prefix_hashes(resp_a_t2, "/v1/responses")
+    rb1 = dp.extract_prefix_hashes(resp_b, "/v1/responses")
+    assert ra1 and ra2 and rb1
+    assert ra1[0] == ra2[0], "Same Responses instructions + turn1 must stay sticky across turns"
+    assert ra1[0] != rb1[0], "Different Responses `instructions` must not collide on identical turn1"
+

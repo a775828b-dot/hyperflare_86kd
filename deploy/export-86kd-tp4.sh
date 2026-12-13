@@ -48,6 +48,7 @@ if [ ! -x "${VENV_DIR}/bin/ignition-86kd" ]; then
 fi
 
 export B12X_SM120_CONSUMER_PDL="${B12X_SM120_CONSUMER_PDL:-1}"
+export B12X_MHC_PDL="${B12X_MHC_PDL:-1}"
 export B12X_SM120_DSMEM_SPLIT="${B12X_SM120_DSMEM_SPLIT:-1}"
 export B12X_TC_GEMV_DSMEM_SPLIT="${B12X_TC_GEMV_DSMEM_SPLIT:-1}"
 # Critical for non-NVSwitch / IOMMU PCIe hosts (Intel or AMD): route mHC reduces
@@ -62,7 +63,6 @@ EXPORT_ARGS=(
   --image-concurrency "${IMAGE_CONCURRENCY}"
   --prefill-chunk-size "${PREFILL_CHUNK}"
   --mtp-draft-tokens 7
-  --mtp-only
   --speculative-token-capacity "${SPEC_CAP}"
   --speculative-graph-budget "${SPEC_BUDGET}"
   --mla-compute-mode bf16
@@ -72,6 +72,7 @@ EXPORT_ARGS=(
   --vocabulary-parallel-sampling
   --autotune-effort default
   --row-shard-prefill
+  --packed-prefill
 )
 if [ -n "${TUNING_GPUS:-}" ]; then
   EXPORT_ARGS+=(--tuning-gpus "${TUNING_GPUS}")

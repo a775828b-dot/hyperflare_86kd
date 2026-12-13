@@ -1,8 +1,7 @@
 diff --git a/hyperflare_recipes/components/mhc_overlap.py b/hyperflare_recipes/components/mhc_overlap.py
-index 92b95de..ef6182b 100644
 --- a/hyperflare_recipes/components/mhc_overlap.py
 +++ b/hyperflare_recipes/components/mhc_overlap.py
-@@ -99,6 +99,9 @@ def supports_fused_mhc_allreduce(
+@@ -100,6 +100,9 @@
      device: torch.device | None = None,
  ) -> bool:
      """Return True when b12x fused Lamport-sentinel AllReduce + ClusterMhcPostYNorm fits."""
@@ -12,29 +11,63 @@ index 92b95de..ef6182b 100644
      try:
          from b12x.norm import mhc as _split_lagged
      except ImportError:
-diff --git a/hyperflare_recipes/components/vocabulary_sampling.py b/hyperflare_recipes/components/vocabulary_sampling.py
-index 57fb09a..c00266a 100644
---- a/hyperflare_recipes/components/vocabulary_sampling.py
-+++ b/hyperflare_recipes/components/vocabulary_sampling.py
-@@ -184,7 +184,7 @@ def _score_tiles(
-         predecessor = tl.load(Pending + request_row) if STEP == 0 else tl.load(Drafts + request_row * DRAFTS + STEP - 1)
-         predecessor = tl.minimum(tl.maximum(predecessor, 0), VOCAB - 1)
-         value += _transition_bias(
--            Embedding, Embedding, Head, HeadScale, predecessor, local_id, present, RANK, 64, BLOCK, FP8, False
-+            Embedding, Head, HeadScale, predecessor, local_id, present, RANK, 64, BLOCK, FP8
-         )
-     slot = tl.minimum(tl.maximum(tl.load(Slots + request_row).to(tl.int64), 0), CAPACITY - 1)
-     temperature = tl.load(Params + slot * 6)
-diff --git a/hyperflare_recipes/recipes/deepseek41/decoder.py b/hyperflare_recipes/recipes/deepseek41/decoder.py
-index fdb5c66..93c67f5 100644
---- a/hyperflare_recipes/recipes/deepseek41/decoder.py
-+++ b/hyperflare_recipes/recipes/deepseek41/decoder.py
-@@ -1349,7 +1349,7 @@ class PreparedLayer:
-                 num_valid_tokens=metadata.live_counts[:1] if self.has_valid_tokens else None)
-             self.experts = PreparedRoutedExperts(ffn_hc_scratch.normalized, weights.experts.experts,
-                 router_scratch.ids, router_scratch.weights, s.routed[:h], session=session, name=name + ".experts",
--                workspace=workspace, router_plan=self.router.plan)
-+                workspace=workspace, router_plan=self.router.plan, reserve_sms=2)
-             shared_scratch = s.shared.rows(h)
-             self.shared = PreparedMLP(ffn_hc_scratch.normalized, weights.experts.shared, shared_scratch.gate_up,
-                 shared_scratch.intermediate, shared_scratch.output, session=session, name=name + ".shared",
+diff --git a/hyperflare_recipes/components/dense_epilogues.py b/hyperflare_recipes/components/dense_epilogues.py
+--- a/hyperflare_recipes/components/dense_epilogues.py
++++ b/hyperflare_recipes/components/dense_epilogues.py
+@@ -22,7 +22,7 @@
+ from b12x.quantization import mxfp8
+ from ignition.preparation.scratch import ScratchArena, prime_owners
+ from ignition.preparation.tensor_metadata import record_numeric_tensor
+-from ignition.preparation.tuning import declare, register_finalizer
++from ignition.preparation.tuning import benchmark_resource, declare, register_finalizer
+ 
+ from hyperflare_recipes.components import sm103_projection
+ from hyperflare_recipes.components.rotary import _rotate_grouped
+@@ -785,7 +785,46 @@
+                 ),
+             )
+ 
+-        declare(session, (self.plan.request(name=name, prepare_call=_prepare_call),))
++        def _benchmark_call(state):
++            ref_gate_up, ref_output, ref_workspace, ref_parts = decl_refs
++            if ref_gate_up is None:
++                raise RuntimeError(
++                    "fused SwiGLU down declaration examples were already released"
++                )
++            def make_inputs():
++                trial_gate_up = torch.empty_like(ref_gate_up)
++                trial_output = torch.empty_like(ref_output)
++                trial_bases = allocate_mxfp8_activation_bases(encoded_layout, rows, device)
++                seed = torch.full_like(ref_gate_up, 0.25)
++                return trial_gate_up, trial_output, trial_bases, seed
++            trial_gate_up, trial_output, trial_bases, seed = benchmark_resource(
++                session, ("fused_swiglu_down", name), make_inputs
++            )
++            return PreparedCall(
++                run=lambda: state.run(
++                    trial_gate_up,
++                    trial_bases[0],
++                    trial_bases[1],
++                    trial_bases[2],
++                    ref_parts[0],
++                    ref_parts[1],
++                    trial_output,
++                ),
++                produce=lambda: trial_gate_up.copy_(seed),
++                output=trial_output,
++                owners=(trial_gate_up, trial_output, *trial_bases, seed, ref_parts[0], ref_parts[1]),
++            )
++
++        declare(
++            session,
++            (
++                self.plan.request(
++                    name=name,
++                    prepare_call=_prepare_call,
++                    benchmark_call=_benchmark_call,
++                ),
++            ),
++        )
+         self.output_layout = None
+ 
+         def _finalize_preparation() -> None:

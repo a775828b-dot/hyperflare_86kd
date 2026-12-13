@@ -47,6 +47,7 @@ DEFAULT_EXPORT_SPEC = {
     "vocabulary_parallel_sampling": True,
     "row_shard_prefill": True,
     "row_shard_attention": False,
+    "packed_prefill": True,
     "vision": True,
     "temperature_range": (TEMPERATURE_MIN, TEMPERATURE_MAX),
     "repetition_penalty_range": (REPETITION_PENALTY_MIN, REPETITION_PENALTY_MAX),
@@ -99,6 +100,7 @@ def build_recipe():
         vocabulary_parallel_sampling=True,
         row_shard_prefill=True,
         row_shard_attention=False,
+        packed_prefill=True,
         speculation=SpeculationParameters(
             draft_tokens=DEFAULT_EXPORT_SPEC["mtp_draft_tokens"],
             max_draft_tokens=DEFAULT_EXPORT_SPEC["mtp_draft_tokens"],

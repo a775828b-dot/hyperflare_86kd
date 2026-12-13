@@ -17,7 +17,7 @@ if [ -d "${_HF_VENV_SITE}/nvidia" ]; then
   _HF_NV_LIBS="$(find "${_HF_VENV_SITE}/nvidia" -maxdepth 3 -type d -name "lib" 2>/dev/null | paste -sd: - || true)"
 fi
 
-export PATH="${HYPERFLARE_ROOT}/bin:${CARGO_HOME}/bin:${PATH}"
+export PATH="${HYPERFLARE_ROOT}/bin:${HYPERFLARE_ROOT}/sysroot/usr/bin:${CARGO_HOME}/bin:${PATH}"
 export LD_LIBRARY_PATH="${_HF_NV_LIBS:+${_HF_NV_LIBS}:}${HYPERFLARE_ROOT}/sysroot/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 export LIBRARY_PATH="${_HF_NV_LIBS:+${_HF_NV_LIBS}:}${HYPERFLARE_ROOT}/sysroot/usr/lib/x86_64-linux-gnu:${LIBRARY_PATH:-}"
 export PKG_CONFIG_PATH="${HYPERFLARE_ROOT}/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:${PKG_CONFIG_PATH:-}"

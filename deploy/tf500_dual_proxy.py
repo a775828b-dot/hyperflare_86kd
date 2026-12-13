@@ -159,12 +159,15 @@ def _hash_messages(
     seed: bytes,
     tools=None,
     include_tools: bool = True,
+    system=None,
 ) -> list[bytes]:
     if include_tools:
         clean_tools = _strip_volatile(tools, VOLATILE_CONTENT_KEYS) if tools is not None else None
         digest = _step_hash(seed, _canonical_bytes(clean_tools) if clean_tools is not None else b"")
     else:
         digest = seed
+    if system is not None:
+        digest = _step_hash(digest, _canonical_bytes(_normalize_content(system)))
     eligible: list[bytes] = []
     seen_non_system = False
     for msg in messages:
@@ -185,12 +188,15 @@ def _hash_response_items(
     seed: bytes,
     tools=None,
     include_tools: bool = True,
+    instructions=None,
 ) -> list[bytes]:
     if include_tools:
         clean_tools = _strip_volatile(tools, VOLATILE_CONTENT_KEYS) if tools is not None else None
         digest = _step_hash(seed, _canonical_bytes(clean_tools) if clean_tools is not None else b"")
     else:
         digest = seed
+    if instructions is not None:
+        digest = _step_hash(digest, _canonical_bytes(_normalize_content(instructions)))
     eligible: list[bytes] = []
     seen_non_system = False
     for raw_item in items[:512]:
@@ -210,10 +216,12 @@ def extract_prefix_hashes(payload: dict | None, path: str) -> list[bytes]:
     """Extract cumulative BLAKE2b prefix hashes across Chat, Anthropic Messages, Responses, and Completions.
 
     Skips pure system/developer prefixes so concurrent agents sharing the same system
-    prompt + tools schema do not hotspot one backend, strips rolling ``cache_control``
-    annotations so Anthropic/Claude Code multi-turn prefixes stay invariant, aligns
-    ``/v1/responses`` string Turn-1 inputs with list Turn-2 inputs, and uses progressive
-    chunk boundaries for ``/v1/completions`` string/token prompts.
+    prompt + tools schema do not hotspot one backend, folds top-level Anthropic ``system``
+    and Responses ``instructions`` into the initial seed (preventing cross-project collisions
+    on identical opening user turns), strips rolling ``cache_control`` annotations so
+    Anthropic/Claude Code multi-turn prefixes stay invariant, aligns ``/v1/responses`` string
+    Turn-1 inputs with list Turn-2 inputs, and uses progressive chunk boundaries for
+    ``/v1/completions`` string/token prompts.
     """
     if not isinstance(payload, dict):
         return []
@@ -227,6 +235,7 @@ def extract_prefix_hashes(payload: dict | None, path: str) -> list[bytes]:
             seed=b"chat:v1",
             tools=payload.get("tools"),
             include_tools=True,
+            system=payload.get("system"),
         )
 
     prompt = payload.get("prompt")
@@ -240,6 +249,7 @@ def extract_prefix_hashes(payload: dict | None, path: str) -> list[bytes]:
                 seed=b"resp:v1",
                 tools=payload.get("tools"),
                 include_tools=True,
+                instructions=payload.get("instructions"),
             )
         if isinstance(prompt, list) and prompt and any(isinstance(x, (dict, str)) for x in prompt[:4]):
             return _hash_response_items(
@@ -247,6 +257,7 @@ def extract_prefix_hashes(payload: dict | None, path: str) -> list[bytes]:
                 seed=b"resp:v1",
                 tools=payload.get("tools"),
                 include_tools=True,
+                instructions=payload.get("instructions"),
             )
 
     if isinstance(prompt, list) and prompt and all(isinstance(x, dict) for x in prompt[:4]):
@@ -255,6 +266,7 @@ def extract_prefix_hashes(payload: dict | None, path: str) -> list[bytes]:
             seed=b"resp:v1",
             tools=payload.get("tools"),
             include_tools=True,
+            instructions=payload.get("instructions"),
         )
 
     if isinstance(prompt, str) and len(prompt) >= 64:
@@ -368,6 +380,7 @@ def extract_routing_keys(
                 messages,
                 seed=b"chat_notools:v1",
                 include_tools=False,
+                system=payload.get("system"),
             )
         elif norm_path == "/v1/responses":
             inp = payload.get("input")
@@ -376,12 +389,14 @@ def extract_routing_keys(
                     [inp],
                     seed=b"resp_notools:v1",
                     include_tools=False,
+                    instructions=payload.get("instructions"),
                 )
             elif isinstance(inp, list) and inp and any(isinstance(x, (dict, str)) for x in inp[:4]):
                 fallback_hashes = _hash_response_items(
                     inp,
                     seed=b"resp_notools:v1",
                     include_tools=False,
+                    instructions=payload.get("instructions"),
                 )
 
     if headers:

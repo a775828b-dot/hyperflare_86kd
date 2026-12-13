@@ -48,9 +48,10 @@ class InstanceBudget:
     max_concurrency: int
     scheduler_policy: SchedulerPolicy = "balanced"
     mtp_draft_tokens: int = 7
-    mtp_token_budget: int = 128
+    mtp_token_budget: int = 80
     mtp_alpha: float = 1.0
-    gpu_memory_reserve_gib: int = 1
+    gpu_memory_reserve_gib: float = 0.5
+    prefix_cache_background_batch_mib: int = 16
     min_socket_headroom_gib: float = 64.0
     numa_mem_policy: NumaMemPolicy = "membind"
 
@@ -95,6 +96,8 @@ class InstanceBudget:
         bypass_performance_check: bool = True,
     ) -> list[str]:
         self.validate()
+        reserve_mib = max(256, int(round(float(self.gpu_memory_reserve_gib) * 1024)))
+        reserve_arg = f"-{reserve_mib // 1024}G" if reserve_mib % 1024 == 0 else f"-{reserve_mib}M"
         args = [
             "run",
             core_path,
@@ -121,7 +124,7 @@ class InstanceBudget:
             "--kv-cache-limit",
             "memory",
             "--memory-limit",
-            f"-{self.gpu_memory_reserve_gib}G",
+            reserve_arg,
         ]
         if served_model_name:
             args.extend(["--served-model-name", served_model_name])
@@ -129,6 +132,11 @@ class InstanceBudget:
             args.append("--bypass-performance-check")
         if self.prefix_cache_memory_gib > 0:
             args.extend(["--prefix-cache-memory", f"{self.prefix_cache_memory_gib}G"])
+            if self.prefix_cache_background_batch_mib > 0:
+                args.extend([
+                    "--prefix-cache-background-batch-bytes",
+                    f"{self.prefix_cache_background_batch_mib}M",
+                ])
             if self.lossless_kv_compression != "off":
                 args.extend(["--lossless-kv-compression", self.lossless_kv_compression])
         return args
@@ -156,11 +164,13 @@ def build_tf500_pair(
     per_instance_concurrency: int = 16,
     engram_storage: EngramStorageMode = "ram",
     prefix_cache_memory_gib: int = 200,
-    lossless_kv_compression: CompressionMode = "off",
+    lossless_kv_compression: CompressionMode = "cpu",
     scheduler_policy: SchedulerPolicy = "balanced",
     mtp_draft_tokens: int = 7,
-    mtp_token_budget: int = 128,
-    gpu_memory_reserve_gib: int = 1,
+    mtp_token_budget: int = 80,
+    mtp_alpha: float = 1.0,
+    gpu_memory_reserve_gib: float = 0.5,
+    prefix_cache_background_batch_mib: int = 16,
     socket_ram_gib: float = 512.0,
     min_socket_headroom_gib: float = 64.0,
     port_a: int = 30001,
@@ -191,7 +201,9 @@ def build_tf500_pair(
         scheduler_policy=scheduler_policy,
         mtp_draft_tokens=mtp_draft_tokens,
         mtp_token_budget=mtp_token_budget,
+        mtp_alpha=mtp_alpha,
         gpu_memory_reserve_gib=gpu_memory_reserve_gib,
+        prefix_cache_background_batch_mib=prefix_cache_background_batch_mib,
         min_socket_headroom_gib=min_socket_headroom_gib,
         numa_mem_policy=numa_mem_policy,
     )
@@ -208,7 +220,9 @@ def build_tf500_pair(
         scheduler_policy=scheduler_policy,
         mtp_draft_tokens=mtp_draft_tokens,
         mtp_token_budget=mtp_token_budget,
+        mtp_alpha=mtp_alpha,
         gpu_memory_reserve_gib=gpu_memory_reserve_gib,
+        prefix_cache_background_batch_mib=prefix_cache_background_batch_mib,
         min_socket_headroom_gib=min_socket_headroom_gib,
         numa_mem_policy=numa_mem_policy,
     )

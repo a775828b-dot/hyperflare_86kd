@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>TF500 HyperFlare 4+4 V3 vs V2 vs Wave 4 全面提速对比</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1360px;
+    background: #090b0f;
+    color: #eef2f8;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding: 20px 24px 22px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .header {
+    display: flex; justify-content: space-between; align-items: flex-end;
+    margin-bottom: 16px; padding-bottom: 12px;
+    border-bottom: 1px solid rgba(255,255,255,0.09);
+  }
+  .h-left .eyebrow {
+    font-size: 12px; color: #68a4ff; font-weight: 600; letter-spacing: 0.04em;
+    text-transform: uppercase; margin-bottom: 4px;
+  }
+  .h-left h1 { font-size: 25px; font-weight: 800; letter-spacing: -0.02em; color: #f8fafc; }
+  .h-left .sub { font-size: 12.5px; color: #8b95a5; margin-top: 3px; }
+  .legend { display: flex; gap: 16px; align-items: center; font-size: 12.5px; color: #cbd5e1; }
+  .leg-item { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+  .dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+  .dot-v3 { background: linear-gradient(90deg, #0ea5e9, #38bdf8); }
+  .dot-v2 { background: #8b5cf6; opacity: 0.82; }
+  .dot-w4 { background: #475569; }
+
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
+  .kpi {
+    background: #11151c; border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 12px; padding: 14px 16px;
+  }
+  .kpi-title { font-size: 11.5px; color: #8b95a5; margin-bottom: 6px; font-weight: 500; }
+  .kpi-val { font-size: 24px; font-weight: 800; color: #f8fafc; font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: -0.02em; }
+  .kpi-val span { font-size: 12px; color: #94a3b8; font-weight: 500; margin-left: 4px; }
+  .kpi-sub { font-size: 11.5px; color: #4ade80; margin-top: 5px; font-weight: 600; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+  .card {
+    background: #11151c; border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 12px; padding: 16px 18px 14px;
+  }
+  .card-hd { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  .card-title { font-size: 15px; font-weight: 700; color: #f1f5f9; }
+  .card-note { font-size: 11px; color: #7d8796; }
+
+  .cmp-group {
+    display: grid; grid-template-columns: 44px 1fr 108px; gap: 10px;
+    align-items: center; padding: 5px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.045);
+  }
+  .cmp-group:last-child { border-bottom: none; }
+  .cmp-label { font-size: 12.5px; font-weight: 700; color: #e2e8f0; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .cmp-bars { display: flex; flex-direction: column; gap: 3px; }
+  .bar-line { display: flex; align-items: center; gap: 7px; height: 11px; }
+  .b-fill { height: 8px; border-radius: 99px; min-width: 4px; }
+  .b-v3 { background: linear-gradient(90deg, #0ea5e9, #38bdf8); }
+  .b-v2 { background: #8b5cf6; opacity: 0.78; }
+  .b-w4 { background: #475569; }
+  .b-num { font-size: 10.5px; font-family: ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; }
+  .c-v3 { color: #38bdf8; font-weight: 700; }
+  .c-v2 { color: #c4b5fd; }
+  .c-w4 { color: #94a3b8; }
+  .cmp-delta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+  .pill-green {
+    display: inline-block; padding: 1px 6px; border-radius: 99px;
+    background: rgba(74, 222, 128, 0.14); color: #4ade80;
+    font-size: 11px; font-weight: 700; font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  .pill-muted {
+    display: inline-block; padding: 1px 6px; border-radius: 99px;
+    background: rgba(148, 163, 184, 0.14); color: #94a3b8;
+    font-size: 11px; font-weight: 600; font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  .sub-x { font-size: 10.5px; color: #8b95a5; font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+  table.dsh-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.dsh-tbl th {
+    text-align: right; font-weight: 600; color: #8b95a5; font-size: 11px;
+    padding: 6px 6px 8px; border-bottom: 1px solid rgba(255,255,255,0.09);
+  }
+  table.dsh-tbl th:first-child { text-align: left; }
+  table.dsh-tbl td { padding: 9px 6px; border-bottom: 1px solid rgba(255,255,255,0.05); }
+  table.dsh-tbl tr:last-child td { border-bottom: none; }
+  .num { text-align: right; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .bold { font-weight: 700; }
+
+  .sys-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .sys-box {
+    background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.06);
+    border-radius: 9px; padding: 11px 12px;
+  }
+  .sys-k { font-size: 11px; color: #8b95a5; margin-bottom: 4px; }
+  .sys-v { font-size: 16px; font-weight: 800; color: #f8fafc; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .sys-d { font-size: 11px; color: #4ade80; margin-top: 3px; }
+  .sys-m { font-size: 10.5px; color: #94a3b8; margin-top: 2px; }
+
+  .footer {
+    display: flex; justify-content: space-between; font-size: 11px; color: #64748b;
+    padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06);
+  }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="h-left">
+      <div class="eyebrow">TF500 · 8×RTX PRO 6000D 84GB (SM120) · 无 NVSwitch / 无 PCIe Switch</div>
+      <h1>DeepSeek-V4.1-Flash-1017 · HyperFlare 4+4 V3 深度提速全景对比</h1>
+      <div class="sub">1:1 同口径 48/48 格长上下文矩阵（8K→1M × 1→32）· 真实 @deepseek-ai/dsh E2E · 零精度损失 · GPU KV 扩容 +13.57%</div>
+    </div>
+    <div class="legend">
+      <span class="leg-item"><span class="dot dot-v3"></span>HyperFlare 4+4 V3 (新)</span>
+      <span class="leg-item"><span class="dot dot-v2"></span>HyperFlare 4+4 V2</span>
+      <span class="leg-item"><span class="dot dot-w4"></span>SGLang XTier Wave 4 (TP8+DP8)</span>
+    </div>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-title">8卡冷 Prefill 峰值 / 全矩阵胜率</div>
+      <div class="kpi-val">68,056<span>tok/s</span></div>
+      <div class="kpi-sub">48/48 全胜 V2 (+22.9% 均提速) · 1.78× W4</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-title">满并发 Decode 峰值 (C=32)</div>
+      <div class="kpi-val">3,383<span>/ 3,666 ov</span></div>
+      <div class="kpi-sub">C=32 全 8/8 格胜 V2 (最高 +14.6%)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-title">GPU FP4 KV 池 + CPU 无损卸载</div>
+      <div class="kpi-val">21.93M<span>GPU tok</span></div>
+      <div class="kpi-sub">+13.57% 扩容 · CPU ZKV1 4.95× (~490M 等效)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-title">真实 dsh 多并发 E2E (C=16 / 32)</div>
+      <div class="kpi-val">+18.9%<span>C=32 墙钟</span></div>
+      <div class="kpi-sub">TTFT 直降 35.5%–51.7% · 峰值功耗 -241 W</div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">A. 8卡冷 Prefill 峰值吞吐（8K → 1M，0 缓存）</div>
+        <div class="card-note">单位: tok/s · 右列为 V3 vs V2 增幅及相对 Wave 4 倍数</div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">8K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:87.5%"></div><span class="b-num c-v3">63.0K</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:70.5%"></div><span class="b-num c-v2">50.8K</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:46.9%"></div><span class="b-num c-w4">33.8K</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+24.1%</span><span class="sub-x">1.87× W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">16K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:93.1%"></div><span class="b-num c-v3">67.0K</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:76.9%"></div><span class="b-num c-v2">55.4K</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:49.6%"></div><span class="b-num c-w4">35.7K</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+21.0%</span><span class="sub-x">1.88× W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">32K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:94.5%"></div><span class="b-num c-v3">68.0K</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:80.4%"></div><span class="b-num c-v2">57.9K</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:51.9%"></div><span class="b-num c-w4">37.4K</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+17.5%</span><span class="sub-x">1.82× W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">64K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:94.5%"></div><span class="b-num c-v3">68.1K</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:80.1%"></div><span class="b-num c-v2">57.7K</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:52.9%"></div><span class="b-num c-w4">38.1K</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+18.0%</span><span class="sub-x">1.79× W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">128K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:93.1%"></div><span class="b-num c-v3">67.1K</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:78.4%"></div><span class="b-num c-v2">56.5K</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:53.2%"></div><span class="b-num c-w4">38.3K</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+18.7%</span><span class="sub-x">1.75× W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">256K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:89.1%"></div><span class="b-num c-v3">64.1K</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:74.8%"></div><span class="b-num c-v2">53.9K</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:53.0%"></div><span class="b-num c-w4">38.2K</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+19.1%</span><span class="sub-x">1.68× W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">512K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:81.1%"></div><span class="b-num c-v3">58.4K</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:63.4%"></div><span class="b-num c-v2">45.6K</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:52.0%"></div><span class="b-num c-w4">37.5K</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+28.0%</span><span class="sub-x">1.56× W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">1M</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:68.7%"></div><span class="b-num c-v3">49.5K</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:56.3%"></div><span class="b-num c-v2">40.5K</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:49.7%"></div><span class="b-num c-w4">35.8K</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+22.1%</span><span class="sub-x">1.38× W4</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">B. 满并发 C=32 同步 Decode 窗口总吞吐（8K → 1M）</div>
+        <div class="card-note">单位: tok/s · 1M* 按三方一致 (2×16) 两波口径</div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">8K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:90.3%"></div><span class="b-num c-v3">3,250</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:87.6%"></div><span class="b-num c-v2">3,152</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:89.6%"></div><span class="b-num c-w4">3,226</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+3.1%</span><span class="sub-x">+0.7% W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">16K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:92.6%"></div><span class="b-num c-v3">3,332</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:80.9%"></div><span class="b-num c-v2">2,914</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:85.1%"></div><span class="b-num c-w4">3,063</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+14.3%</span><span class="sub-x">+8.8% W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">32K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:93.6%"></div><span class="b-num c-v3">3,371</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:81.7%"></div><span class="b-num c-v2">2,942</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:85.9%"></div><span class="b-num c-w4">3,093</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+14.6%</span><span class="sub-x">+9.0% W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">64K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:94.0%"></div><span class="b-num c-v3">3,383</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:84.3%"></div><span class="b-num c-v2">3,033</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:85.2%"></div><span class="b-num c-w4">3,065</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+11.5%</span><span class="sub-x">+10.4% W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">128K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:87.6%"></div><span class="b-num c-v3">3,153</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:84.0%"></div><span class="b-num c-v2">3,023</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:87.6%"></div><span class="b-num c-w4">3,152</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+4.3%</span><span class="sub-x">+0.0% W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">256K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:84.5%"></div><span class="b-num c-v3">3,041</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:77.4%"></div><span class="b-num c-v2">2,788</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:70.7%"></div><span class="b-num c-w4">2,545</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+9.1%</span><span class="sub-x">+19.5% W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">512K</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:76.7%"></div><span class="b-num c-v3">2,762</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:75.0%"></div><span class="b-num c-v2">2,701</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:66.1%"></div><span class="b-num c-w4">2,380</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+2.3%</span><span class="sub-x">+16.1% W4</span></div>
+      </div>
+      <div class="cmp-group">
+        <div class="cmp-label">1M*</div>
+        <div class="cmp-bars">
+          <div class="bar-line"><div class="b-fill b-v3" style="width:48.7%"></div><span class="b-num c-v3">1,753</span></div>
+          <div class="bar-line"><div class="b-fill b-v2" style="width:47.7%"></div><span class="b-num c-v2">1,716</span></div>
+          <div class="bar-line"><div class="b-fill b-w4" style="width:34.5%"></div><span class="b-num c-w4">1,242</span></div>
+        </div>
+        <div class="cmp-delta"><span class="pill-green">+2.1%</span><span class="sub-x">+41.1% W4</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">C. 真实 dsh 多并发 E2E 实测（120s/档）</div>
+        <div class="card-note">单路闭环 D_p50=560.6 tok/s (+20.6% vs V2)</div>
+      </div>
+      <table class="dsh-tbl">
+        <thead>
+          <tr>
+            <th>并发</th>
+            <th>V3 墙钟</th>
+            <th>V2 墙钟</th>
+            <th>W4 墙钟</th>
+            <th>V3 vs V2</th>
+            <th>V3 TTFT50</th>
+            <th>V2 TTFT50</th>
+            <th>TTFT 变化</th>
+          </tr>
+        </thead>
+        <tbody>
+        <tr>
+          <td class="mono bold">C=1</td>
+          <td class="num c-v3 bold">279.9</td>
+          <td class="num c-v2">277.4</td>
+          <td class="num c-w4">66.1</td>
+          <td class="num"><span class="pill-green">+0.9%</span></td>
+          <td class="num c-v3 bold">0.236s</td>
+          <td class="num c-v2">0.199s</td>
+          <td class="num"><span class="pill-muted">+18.6%</span></td>
+        </tr>
+        <tr>
+          <td class="mono bold">C=8</td>
+          <td class="num c-v3 bold">1,170.2</td>
+          <td class="num c-v2">1,089.8</td>
+          <td class="num c-w4">706.0</td>
+          <td class="num"><span class="pill-green">+7.4%</span></td>
+          <td class="num c-v3 bold">0.274s</td>
+          <td class="num c-v2">0.567s</td>
+          <td class="num"><span class="pill-green">-51.7%</span></td>
+        </tr>
+        <tr>
+          <td class="mono bold">C=16</td>
+          <td class="num c-v3 bold">1,225.0</td>
+          <td class="num c-v2">1,105.7</td>
+          <td class="num c-w4">1,202.5</td>
+          <td class="num"><span class="pill-green">+10.8%</span></td>
+          <td class="num c-v3 bold">0.618s</td>
+          <td class="num c-v2">1.096s</td>
+          <td class="num"><span class="pill-green">-43.6%</span></td>
+        </tr>
+        <tr>
+          <td class="mono bold">C=32</td>
+          <td class="num c-v3 bold">1,492.5</td>
+          <td class="num c-v2">1,255.1</td>
+          <td class="num c-w4">1,759.5</td>
+          <td class="num"><span class="pill-green">+18.9%</span></td>
+          <td class="num c-v3 bold">1.434s</td>
+          <td class="num c-v2">2.224s</td>
+          <td class="num"><span class="pill-green">-35.5%</span></td>
+        </tr>
+        </tbody>
+      </table>
+      <div style="margin-top:10px; font-size:11px; color:#8b95a5; line-height:1.5;">
+        • <b>C=16 首次正面反超 Wave 4 墙钟</b>（1,225.0 vs 1,202.5 tok/s）且单流 P50 高出 +23.9%（153.9 vs 124.3）。<br/>
+        • <b>32-Agent Swarm 并发压测</b>：96 请求 2.78s 完成，<b>16:16 完美分摊</b>，64/64 (100%) 后续粘滞命中，0 报错。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <div class="card-title">D. 核级优化、KV 池扩容与系统效率实证</div>
+        <div class="card-note">Vision 2/2 · 精度 8/8 · 防卡顿 0 次 &gt;250ms</div>
+      </div>
+      <div class="sys-grid">
+        <div class="sys-box">
+          <div class="sys-k">GPU FP4 KV 池 &amp; 共享快照槽</div>
+          <div class="sys-v">19.31M → 21.93M</div>
+          <div class="sys-d">+2.62M (+13.57%) · 快照槽 2.84× (5,188)</div>
+          <div class="sys-m">-512M 预留 · 48/48 格全程 0 OOM / 0 抢占</div>
+        </div>
+        <div class="sys-box">
+          <div class="sys-k">400G DRAM 无损压缩卸载 (CPU ZKV1)</div>
+          <div class="sys-v">372.5 GB → 75.3 GB</div>
+          <div class="sys-d">4.95× 无损压缩 · 12.29× 驱逐恢复加速</div>
+          <div class="sys-m">13.84M 驱逐实证 0 校验失败 · Swap Δ=0.0 MiB</div>
+        </div>
+        <div class="sys-box">
+          <div class="sys-k">PCIe 通信 &amp; 硬件单步延迟</div>
+          <div class="sys-v">11.08 → 9.83 ms</div>
+          <div class="sys-d">b1/w8 单步 -11.3% (+12.8%) · pairwise -18.5%</div>
+          <div class="sys-m">解锁 pairwise 128/256/512 线程 + MHC PDL</div>
+        </div>
+        <div class="sys-box">
+          <div class="sys-k">抗卡顿抖动 &amp; 整机功耗 / 温度</div>
+          <div class="sys-v">3,418 W → 3,177 W</div>
+          <div class="sys-d">峰值功耗 -241 W · 最高温 70°C → 68°C</div>
+          <div class="sys-m">同实例混跑 64K 冷 P 最大 ITL 169 → 147.9 ms</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>数据源: matrix-hf4x2-v3-48of48.json · matrix-hf4x2-v2-48of48.json · dsh-hf-4x2-v3-results.json · validation-4x2-v3-results.json</span>
+    <span>github.com/a775828b-dot/hyperflare_86kd · 2026-12-13</span>
+  </div>
+</body>
+</html>

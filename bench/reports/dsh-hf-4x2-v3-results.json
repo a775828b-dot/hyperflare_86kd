@@ -1,0 +1,250 @@
+{
+  "timestamp_utc": "2026-12-13T04:21:40Z",
+  "backend_health": {
+    "proxy": "ok",
+    "backend_online": true,
+    "backend_mode": "hyperflare-4x2",
+    "backend_port": 30001,
+    "backend_ports": [
+      30001,
+      30002
+    ],
+    "backend_label": "HyperFlare · 4+4 (2/2)",
+    "dp_router": {
+      "enabled": true,
+      "mode": "hyperflare-4x2",
+      "dp_size": 2,
+      "ports": [
+        30001,
+        30002
+      ],
+      "healthy_ports": [
+        30001,
+        30002
+      ],
+      "miss_policy": "least_loaded",
+      "nokey_rank": -1,
+      "fallback_migrate": false,
+      "skew_exempt_tokens": 32000,
+      "session_spreads": 16,
+      "branch_spreads": 0,
+      "lru_size": 990,
+      "inflight_reqs": [
+        0,
+        0
+      ],
+      "hits": 383,
+      "misses": 331,
+      "overload_fallbacks": 0,
+      "failovers": 0,
+      "resets": 0,
+      "sticky_hit_rate_pct": 53.6
+    }
+  },
+  "e2e_smoke": {
+    "pass": true,
+    "dsh_rc": 0,
+    "elapsed_s": 4.65,
+    "calc_check_created": true,
+    "test_file_created": true,
+    "independent_unittest_rc": 0,
+    "proxy": {
+      "total_requests": 4,
+      "ok_requests": 4,
+      "error_requests": 0,
+      "input_p50": 6186.5,
+      "input_max": 6583,
+      "total_input_tokens": 24844,
+      "total_cached_tokens": 18709,
+      "total_uncached_tokens": 6135,
+      "total_output_tokens": 631,
+      "cache_hit_pct": 75.31,
+      "wall_output_tps": 135.62,
+      "decode_tps_p50": 560.64,
+      "decode_tps_mean": 553.48,
+      "decode_tps_p90": 669.34,
+      "tpot_p50_ms": 1.8,
+      "ttft_p50_s": 0.113,
+      "ttft_p95_s": 0.243,
+      "dp_rank_counts": {
+        "1": 4
+      },
+      "dp_route_counts": {
+        "least_loaded": 1,
+        "sticky_hit": 3
+      }
+    },
+    "stdout_tail": "` (also rejects negative `n` with `ValueError`).\n- **`test_calc_check.py`** — unittest suite covering `fib(0)`, `fib(1)`, `fib(10) == 55`, and `fib(20) == 6765`.\n\nTest run output:\n\n```\ntest_fib_0  ... ok\ntest_fib_1  ... ok\ntest_fib_10 ... ok\ntest_fib_20 ... ok\nRan 4 tests in 0.000s\nOK\n```\n\nAll 4 tests pass. (The `landlock-run: partial enforcement` line is just a sandbox notice, not a test issue.)\n",
+    "stderr_tail": "dsh: reasoning:\nSimple task. Create two files, run tests. Let me do it.\n\nCheck workspace first? Just write files. Need read-before-write only for existing files. Let me check if files exist via glob.\ndsh: reasoning:\nNo files. Create them.\n"
+  },
+  "tiers": [
+    {
+      "concurrency": 1,
+      "duration_s": 120.2,
+      "dsh_tasks": {
+        "tasks_launched": 1,
+        "tasks_completed": 0,
+        "tasks_failed": 0
+      },
+      "proxy": {
+        "total_requests": 27,
+        "ok_requests": 25,
+        "error_requests": 2,
+        "input_p50": 39002.0,
+        "input_max": 72925,
+        "total_input_tokens": 913328,
+        "total_cached_tokens": 808229,
+        "total_uncached_tokens": 105099,
+        "total_output_tokens": 33630,
+        "cache_hit_pct": 88.49,
+        "wall_output_tps": 279.9,
+        "decode_tps_p50": 371.47,
+        "decode_tps_mean": 409.56,
+        "decode_tps_p90": 570.87,
+        "tpot_p50_ms": 2.69,
+        "ttft_p50_s": 0.236,
+        "ttft_p95_s": 0.608,
+        "dp_rank_counts": {
+          "0": 14,
+          "1": 11
+        },
+        "dp_route_counts": {
+          "least_loaded": 3,
+          "sticky_hit": 22
+        }
+      },
+      "vs_wave4_tp8": {
+        "w4_decode_p50": 254.88,
+        "w4_wall_out_tps": 66.11,
+        "w4_ttft_p50_s": 0.377,
+        "w4_cache_hit_pct": 97.99
+      }
+    },
+    {
+      "concurrency": 8,
+      "duration_s": 120.3,
+      "dsh_tasks": {
+        "tasks_launched": 10,
+        "tasks_completed": 2,
+        "tasks_failed": 0
+      },
+      "proxy": {
+        "total_requests": 124,
+        "ok_requests": 117,
+        "error_requests": 7,
+        "input_p50": 38199.0,
+        "input_max": 106155,
+        "total_input_tokens": 4626148,
+        "total_cached_tokens": 4221536,
+        "total_uncached_tokens": 404612,
+        "total_output_tokens": 140772,
+        "cache_hit_pct": 91.25,
+        "wall_output_tps": 1170.21,
+        "decode_tps_p50": 218.86,
+        "decode_tps_mean": 236.29,
+        "decode_tps_p90": 325.52,
+        "tpot_p50_ms": 4.57,
+        "ttft_p50_s": 0.274,
+        "ttft_p95_s": 1.328,
+        "dp_rank_counts": {
+          "1": 72,
+          "0": 45
+        },
+        "dp_route_counts": {
+          "least_loaded": 10,
+          "sticky_hit": 107
+        }
+      },
+      "vs_wave4_tp8": {
+        "w4_decode_p50": 164.26,
+        "w4_wall_out_tps": 706.0,
+        "w4_ttft_p50_s": 0.651,
+        "w4_cache_hit_pct": 98.08
+      }
+    },
+    {
+      "concurrency": 16,
+      "duration_s": 120.3,
+      "dsh_tasks": {
+        "tasks_launched": 20,
+        "tasks_completed": 4,
+        "tasks_failed": 0
+      },
+      "proxy": {
+        "total_requests": 184,
+        "ok_requests": 169,
+        "error_requests": 15,
+        "input_p50": 27311.0,
+        "input_max": 76110,
+        "total_input_tokens": 4898896,
+        "total_cached_tokens": 4261794,
+        "total_uncached_tokens": 637102,
+        "total_output_tokens": 147369,
+        "cache_hit_pct": 86.99,
+        "wall_output_tps": 1225.02,
+        "decode_tps_p50": 153.93,
+        "decode_tps_mean": 176.48,
+        "decode_tps_p90": 265.32,
+        "tpot_p50_ms": 6.5,
+        "ttft_p50_s": 0.618,
+        "ttft_p95_s": 3.362,
+        "dp_rank_counts": {
+          "1": 80,
+          "0": 89
+        },
+        "dp_route_counts": {
+          "least_loaded": 20,
+          "sticky_hit": 149
+        }
+      },
+      "vs_wave4_tp8": {
+        "w4_decode_p50": 124.27,
+        "w4_wall_out_tps": 1202.45,
+        "w4_ttft_p50_s": 0.948,
+        "w4_cache_hit_pct": 97.37
+      }
+    },
+    {
+      "concurrency": 32,
+      "duration_s": 120.4,
+      "dsh_tasks": {
+        "tasks_launched": 33,
+        "tasks_completed": 1,
+        "tasks_failed": 0
+      },
+      "proxy": {
+        "total_requests": 275,
+        "ok_requests": 244,
+        "error_requests": 31,
+        "input_p50": 22545.0,
+        "input_max": 52324,
+        "total_input_tokens": 5843864,
+        "total_cached_tokens": 4864433,
+        "total_uncached_tokens": 979431,
+        "total_output_tokens": 179704,
+        "cache_hit_pct": 83.24,
+        "wall_output_tps": 1492.52,
+        "decode_tps_p50": 101.63,
+        "decode_tps_mean": 122.05,
+        "decode_tps_p90": 180.68,
+        "tpot_p50_ms": 9.84,
+        "ttft_p50_s": 1.434,
+        "ttft_p95_s": 5.994,
+        "dp_rank_counts": {
+          "1": 135,
+          "0": 109
+        },
+        "dp_route_counts": {
+          "least_loaded": 33,
+          "sticky_hit": 211
+        }
+      },
+      "vs_wave4_tp8": {
+        "w4_decode_p50": 95.16,
+        "w4_wall_out_tps": 1759.49,
+        "w4_ttft_p50_s": 1.315,
+        "w4_cache_hit_pct": 97.08
+      }
+    }
+  ]
+}

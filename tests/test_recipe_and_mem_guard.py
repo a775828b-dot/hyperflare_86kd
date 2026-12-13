@@ -35,6 +35,7 @@ def test_84g_recipe_spec_preserves_vision_dspark_and_unlocks_temp0():
     assert DEFAULT_EXPORT_SPEC["max_concurrency"] == 16  # 16 * 2 = 32 total
     assert DEFAULT_EXPORT_SPEC["row_shard_prefill"] is True
     assert DEFAULT_EXPORT_SPEC["row_shard_attention"] is False  # saves 2.32 GiB/GPU
+    assert DEFAULT_EXPORT_SPEC["packed_prefill"] is True
     assert DEFAULT_EXPORT_SPEC["expert_scale_compression"] == "csf"
     # Strictly positive bound required by HyperFlare SamplingDefaults (>= 2^-126)
     assert TEMPERATURE_MIN >= float.fromhex("0x1p-126")
@@ -57,7 +58,14 @@ def test_tf500_default_pair_passes_numa_mem_guard():
     args_a = inst_a.flare_args("/data/hyperflare/cores/ds41-86kd-tp4.safetensors")
     assert "--prefix-cache-memory" in args_a
     assert "200G" in args_a
-    assert "--lossless-kv-compression" not in args_a  # default is off (raw 200G slab)
+    assert "--prefix-cache-background-batch-bytes" in args_a
+    assert "16M" in args_a
+    assert "--lossless-kv-compression" in args_a and "cpu" in args_a
+    assert "--mtp-max-verification-token-budget" in args_a and "80" in args_a
+    assert "--mtp-adaptive-verification-alpha" in args_a and "1" in args_a
+    assert "--memory-limit" in args_a and "-512M" in args_a
+    args_off = build_tf500_pair(lossless_kv_compression="off")[0].flare_args("/data/hyperflare/cores/ds41-86kd-tp4.safetensors")
+    assert "--lossless-kv-compression" not in args_off
     args_gpu = build_tf500_pair(lossless_kv_compression="gpu")[0].flare_args("/data/hyperflare/cores/ds41-86kd-tp4.safetensors")
     assert "--lossless-kv-compression" in args_gpu and "gpu" in args_gpu
     assert "--scheduler-policy" in args_a

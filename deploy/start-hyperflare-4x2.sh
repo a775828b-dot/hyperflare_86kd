@@ -8,7 +8,7 @@
 # Features:
 #   - flock anti-reentrancy
 #   - Per-NUMA mem_guard validation before launching
-#   - Restart-clean RAM prefix cache offload (--prefix-cache-memory + GPU rANS compression)
+#   - Restart-clean RAM prefix cache offload (--prefix-cache-memory + CPU ZKV1 lossless compression)
 #   - Atomic shutdown: SIGTERM/SIGINT or unexpected exit of either instance stops both cleanly.
 
 set -euo pipefail
@@ -34,11 +34,13 @@ MIN_SOCKET_HEADROOM_GIB="${MIN_SOCKET_HEADROOM_GIB:-64}"
 PER_INST_CONCURRENCY="${PER_INST_CONCURRENCY:-16}"
 ENGRAM_STORAGE="${ENGRAM_STORAGE:-ram}"
 PREFIX_CACHE_GIB="${PREFIX_CACHE_GIB:-200}"
-KV_COMPRESSION="${KV_COMPRESSION:-off}"
+PREFIX_CACHE_BG_BATCH_MIB="${PREFIX_CACHE_BG_BATCH_MIB:-16}"
+KV_COMPRESSION="${KV_COMPRESSION:-cpu}"
 SCHEDULER_POLICY="${SCHEDULER_POLICY:-balanced}"
 MTP_DRAFTS="${MTP_DRAFTS:-7}"
-MTP_TOKEN_BUDGET="${MTP_TOKEN_BUDGET:-128}"
-GPU_RESERVE_GIB="${GPU_RESERVE_GIB:-1}"
+MTP_TOKEN_BUDGET="${MTP_TOKEN_BUDGET:-80}"
+MTP_ALPHA="${MTP_ALPHA:-1.0}"
+GPU_RESERVE_GIB="${GPU_RESERVE_GIB:-0.5}"
 if [ -d "/data/xtier-86kd-console" ]; then
   DEFAULT_LOCK="/data/xtier-86kd-console/backend-active.lock"
 else
@@ -83,8 +85,8 @@ fi
 # Export all resolved parameters so the Python mem_guard helper sees defaults too
 export FLARE_BIN CORE_PATH HOST PORT_A PORT_B GPUS_A GPUS_B NUMA_A NUMA_B NUMA_MEM_POLICY \
        SOCKET_RAM_GIB MIN_SOCKET_HEADROOM_GIB PER_INST_CONCURRENCY ENGRAM_STORAGE \
-       PREFIX_CACHE_GIB KV_COMPRESSION SCHEDULER_POLICY MTP_DRAFTS MTP_TOKEN_BUDGET \
-       GPU_RESERVE_GIB
+       PREFIX_CACHE_GIB PREFIX_CACHE_BG_BATCH_MIB KV_COMPRESSION SCHEDULER_POLICY \
+       MTP_DRAFTS MTP_TOKEN_BUDGET MTP_ALPHA GPU_RESERVE_GIB
 
 # Validate per-NUMA mem_guard and generate exact per-instance argv via Python helper
 eval "$(PYTHONPATH="${REPO_DIR}:${PYTHONPATH:-}" python3 - << 'PY'
@@ -99,7 +101,9 @@ inst_a, inst_b = build_tf500_pair(
     scheduler_policy=os.environ["SCHEDULER_POLICY"],
     mtp_draft_tokens=int(os.environ["MTP_DRAFTS"]),
     mtp_token_budget=int(os.environ["MTP_TOKEN_BUDGET"]),
-    gpu_memory_reserve_gib=int(os.environ["GPU_RESERVE_GIB"]),
+    mtp_alpha=float(os.environ["MTP_ALPHA"]),
+    gpu_memory_reserve_gib=float(os.environ["GPU_RESERVE_GIB"]),
+    prefix_cache_background_batch_mib=int(os.environ["PREFIX_CACHE_BG_BATCH_MIB"]),
     socket_ram_gib=float(os.environ["SOCKET_RAM_GIB"]),
     min_socket_headroom_gib=float(os.environ["MIN_SOCKET_HEADROOM_GIB"]),
     port_a=int(os.environ["PORT_A"]),

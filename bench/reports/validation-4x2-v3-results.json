@@ -1,0 +1,548 @@
+{
+  "timestamp_utc": "2026-12-13T05:11:38Z",
+  "base_url": "http://127.0.0.1:8000/v1",
+  "model": "DeepSeek-V4.1-Flash-1017",
+  "mem_start": {
+    "mem_avail_gib": 214.58,
+    "swap_used_mib": 67.36,
+    "flare_procs": [
+      {
+        "pid": 504805,
+        "rss_gib": 374.98
+      },
+      {
+        "pid": 504806,
+        "rss_gib": 375.51
+      }
+    ]
+  },
+  "vision": {
+    "shapes_color_count": {
+      "pass": true,
+      "backend_port": "30002",
+      "ttft_s": 0.1238,
+      "sample": "3 red circles, 2 blue squares"
+    },
+    "ocr_and_math": {
+      "pass": true,
+      "backend_port": "30001",
+      "ttft_s": 0.1124,
+      "sample": "The code shown in the image is **HF-86KD**, and the solution to the addition problem is **42**."
+    }
+  },
+  "accuracy": {
+    "greedy_temp0_determinism": {
+      "pass": false,
+      "sha256_pair": [
+        "90133f66d754e5d4",
+        "0713da1d3beff5d3"
+      ],
+      "resp_model": "DeepSeek-V4.1-Flash-1017",
+      "decode_tps": 242.99,
+      "output_tokens": 238
+    },
+    "math_exact": {
+      "pass": true,
+      "content_tail": "1) 347 × 829 = 287663  \n2) 2^20 mod 97 = 6  \n\nANS: 287663, 6",
+      "decode_tps": 473.38
+    },
+    "combinatorics_derangement_d5": {
+      "pass": true,
+      "content_tail": "\\[\nD(5)=44\n\\]\n\nSo, there are **44** permutations in which no letter is placed in its own addressed envelope.",
+      "decode_tps": 349.15
+    },
+    "python_code_exec_verify": {
+      "pass": true,
+      "error": "",
+      "decode_tps": 586.78
+    },
+    "niah_64k": {
+      "pass": true,
+      "needle": "ORBIT-64K-F7C6ACF9",
+      "prompt_tokens": 65340,
+      "ttft_s": 1.9964,
+      "sample": "ORBIT-64K-F7C6ACF9"
+    },
+    "niah_128k": {
+      "pass": true,
+      "needle": "ORBIT-128K-4F5672FF",
+      "prompt_tokens": 130876,
+      "ttft_s": 4.0204,
+      "sample": "ORBIT-128K-4F5672FF"
+    },
+    "chinese_quality": {
+      "pass": true,
+      "chars": 249,
+      "decode_tps": 246.16,
+      "preview": "1. **避免跨路访存瓶颈**：绑核让推理进程固定在本地 NUMA 节点，CPU 访问本地内存和本地 TP4 PCIe 设备，避免远端跨路访问带来的延迟与带宽损失。\n\n2. **保证 PCIe 拓扑亲和性**：2×TP4 通常分挂两路 CPU，按 NUMA 绑定可使每路 CPU "
+    },
+    "json_mode": {
+      "pass": true,
+      "ttft_s": 0.072,
+      "decode_tps": 151.67,
+      "sample": "{\"status\":\"ok\",\"count\":3,\"values\":[10,20,30]}"
+    },
+    "tool_calling": {
+      "pass": true,
+      "lat_s": 0.185,
+      "tool_calls": [
+        {
+          "id": "call_814fd4e452d69633a2fa361183cf1864",
+          "type": "function",
+          "function": {
+            "name": "get_gpu_temp",
+            "arguments": "{\"gpu_id\": 3}"
+          }
+        }
+      ]
+    }
+  },
+  "anti_stall": {
+    "via_8000_cluster": {
+      "inc_port": "30002",
+      "int_port": "30001",
+      "inc_itl_p50_ms": 0.13,
+      "inc_itl_p99_ms": 10.88,
+      "inc_itl_max_ms": 12.69,
+      "inc_stalls_gt_250ms": 0,
+      "inc_decode_tps": 250.14,
+      "int_ttft_s": 1.9748
+    },
+    "same_tp4_instance_30001": {
+      "inc_itl_p50_ms": 0.1,
+      "inc_itl_p99_ms": 128.6,
+      "inc_itl_max_ms": 147.91,
+      "inc_stalls_gt_250ms": 0,
+      "inc_decode_tps": 125.68,
+      "int_ttft_s": 3.116
+    }
+  },
+  "ram_kv_offload": {
+    "target_port": 30001,
+    "gpu_kv_capacity_assumed": 11000000,
+    "evict_tokens_sent": 13843740,
+    "evict_prompts_ok": "106/106",
+    "evict_wall_s": 418.66,
+    "cold_prefill": {
+      "prompt_tokens": 130853,
+      "cached_tokens": 1,
+      "ttft_s": 3.9597
+    },
+    "gpu_warm_hit": {
+      "prompt_tokens": 130864,
+      "cached_tokens": 130856,
+      "ttft_s": 0.0985
+    },
+    "ram_restore_after_gpu_eviction": {
+      "prompt_tokens": 130878,
+      "cached_tokens": 130851,
+      "ttft_s": 0.3223,
+      "speedup_vs_cold": 12.29,
+      "needle_exact_match": true,
+      "dram_restores_delta": 1,
+      "dram_bytes_in_delta": 564756480,
+      "sample": "RAM-KV-PROOF-E004DE23"
+    },
+    "swap_delta_mib": 0.0,
+    "mem_before": {
+      "mem_avail_gib": 216.18,
+      "swap_used_mib": 67.36,
+      "flare_procs": [
+        {
+          "pid": 504805,
+          "rss_gib": 374.62
+        },
+        {
+          "pid": 504806,
+          "rss_gib": 374.85
+        }
+      ]
+    },
+    "mem_after": {
+      "mem_avail_gib": 216.8,
+      "swap_used_mib": 67.36,
+      "flare_procs": [
+        {
+          "pid": 504805,
+          "rss_gib": 374.24
+        },
+        {
+          "pid": 504806,
+          "rss_gib": 374.85
+        }
+      ]
+    },
+    "metric_deltas": {
+      "flare_kv_codec_active{placement=\"cpu\"}": {
+        "before": 1.0,
+        "after": 1.0,
+        "delta": 0.0
+      },
+      "flare_kv_codec_original_bytes_total{placement=\"cpu\"}": {
+        "before": 157487038464.0,
+        "after": 200904376320.0,
+        "delta": 43417337856.0
+      },
+      "flare_kv_codec_stored_bytes_total{placement=\"cpu\"}": {
+        "before": 31666020668.0,
+        "after": 40748474176.0,
+        "delta": 9082453508.0
+      },
+      "flare_kv_codec_transform_nanoseconds_total{placement=\"cpu\"}": {
+        "before": 33176371031.0,
+        "after": 40321436298.0,
+        "delta": 7145065267.0
+      },
+      "flare_host_cache_restores_total{tier=\"dram\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_root_records_total{tier=\"dram\",reason=\"first\"}": {
+        "before": 161.0,
+        "after": 161.0,
+        "delta": 0.0
+      },
+      "flare_host_cache_root_pages_total{tier=\"dram\",reason=\"first\"}": {
+        "before": 15981.0,
+        "after": 15981.0,
+        "delta": 0.0
+      },
+      "flare_host_cache_packed_records_total{tier=\"dram\"}": {
+        "before": 851.0,
+        "after": 928.0,
+        "delta": 77.0
+      },
+      "flare_host_cache_per_rank_records_total{tier=\"dram\"}": {
+        "before": 291.0,
+        "after": 365.0,
+        "delta": 74.0
+      },
+      "flare_host_cache_rows_thinned_total{tier=\"dram\"}": {
+        "before": 0.0,
+        "after": 241.0,
+        "delta": 241.0
+      },
+      "flare_host_cache_dropped_total{tier=\"dram\",reason=\"end_of_chain\"}": {
+        "before": 0.0,
+        "after": 973.0,
+        "delta": 973.0
+      },
+      "flare_host_cache_background_gate_wait_nanoseconds_total": {
+        "before": 660339258506.0,
+        "after": 2196992414706.0,
+        "delta": 1536653156200.0
+      },
+      "flare_host_cache_background_gate_quanta_total": {
+        "before": 35384.0,
+        "after": 41104.0,
+        "delta": 5720.0
+      },
+      "flare_host_cache_background_batch_bytes": {
+        "before": 16777216.0,
+        "after": 16777216.0,
+        "delta": 0.0
+      },
+      "flare_host_cache_lookup_outcomes_total{reason=\"no_match\"}": {
+        "before": 777.0,
+        "after": 885.0,
+        "delta": 108.0
+      },
+      "flare_host_cache_lookup_outcomes_total{reason=\"admitted\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_store_reasons_total{reason=\"present\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_missing_tokens_bucket{le=\"262144\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_missing_tokens_bucket{le=\"+Inf\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_missing_tokens_count": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_missing_tokens_sum": {
+        "before": 0.0,
+        "after": 130850.0,
+        "delta": 130850.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"100000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"1000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"10000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"100000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_bucket{le=\"+Inf\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_count": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_transfer_ns_sum": {
+        "before": 0.0,
+        "after": 28237824.0,
+        "delta": 28237824.0
+      },
+      "flare_host_cache_estimated_prefill_ns_bucket{le=\"10000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_prefill_ns_bucket{le=\"100000000000\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_prefill_ns_bucket{le=\"+Inf\"}": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_prefill_ns_count": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_estimated_prefill_ns_sum": {
+        "before": 0.0,
+        "after": 3831301925.0,
+        "delta": 3831301925.0
+      },
+      "flare_cache_lookups_total": {
+        "before": 1033.0,
+        "after": 1142.0,
+        "delta": 109.0
+      },
+      "flare_cache_hits_total": {
+        "before": 872.0,
+        "after": 981.0,
+        "delta": 109.0
+      },
+      "flare_cache_reused_tokens_total": {
+        "before": 74061559.0,
+        "after": 74192523.0,
+        "delta": 130964.0
+      },
+      "flare_snapshot_evictions_total": {
+        "before": 1555.0,
+        "after": 1725.0,
+        "delta": 170.0
+      },
+      "flare_host_cache_lookups_total": {
+        "before": 777.0,
+        "after": 886.0,
+        "delta": 109.0
+      },
+      "flare_host_cache_hits_total": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_reused_tokens_total": {
+        "before": 0.0,
+        "after": 130850.0,
+        "delta": 130850.0
+      },
+      "flare_host_cache_stored_total": {
+        "before": 1142.0,
+        "after": 1293.0,
+        "delta": 151.0
+      },
+      "flare_host_cache_store_skipped_total": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_fetched_total": {
+        "before": 0.0,
+        "after": 1.0,
+        "delta": 1.0
+      },
+      "flare_host_cache_bytes_out_total": {
+        "before": 253594562560.0,
+        "after": 289857290240.0,
+        "delta": 36262727680.0
+      },
+      "flare_host_cache_bytes_in_total": {
+        "before": 0.0,
+        "after": 564756480.0,
+        "delta": 564756480.0
+      },
+      "flare_cache_misses_total": {
+        "before": 161.0,
+        "after": 161.0,
+        "delta": 0.0
+      },
+      "flare_graph_launches_total{kind=\"restore\"}": {
+        "before": 716.0,
+        "after": 822.0,
+        "delta": 106.0
+      },
+      "flare_free_kv_pages": {
+        "before": 830.0,
+        "after": 368.0,
+        "delta": -462.0
+      },
+      "flare_free_device_kv_pages": {
+        "before": 830.0,
+        "after": 368.0,
+        "delta": -462.0
+      },
+      "flare_cached_checkpoints": {
+        "before": 50.0,
+        "after": 100.0,
+        "delta": 50.0
+      },
+      "flare_cached_kv_pages": {
+        "before": 83137.0,
+        "after": 81605.0,
+        "delta": -1532.0
+      },
+      "flare_host_cache_outbound_in_flight": {
+        "before": 0.0,
+        "after": 52.0,
+        "delta": 52.0
+      },
+      "flare_host_cache_slots_in_use": {
+        "before": 320993.0,
+        "after": 342708.0,
+        "delta": 21715.0
+      },
+      "flare_host_cache_slots_total": {
+        "before": 347539.0,
+        "after": 347539.0,
+        "delta": 0.0
+      },
+      "flare_host_cache_memory_records": {
+        "before": 1142.0,
+        "after": 355.0,
+        "delta": -787.0
+      },
+      "flare_host_cache_memory_bytes": {
+        "before": 173551927296.0,
+        "after": 185292619776.0,
+        "delta": 11740692480.0
+      },
+      "flare_host_cache_outbound_bytes_per_second": {
+        "before": 104444757.0,
+        "after": 548373714.0,
+        "delta": 443928957.0
+      },
+      "flare_host_cache_inbound_bytes_per_second": {
+        "before": 20000000000.0,
+        "after": 1535192866.0,
+        "delta": -18464807134.0
+      },
+      "flare_total_kv_pages": {
+        "before": 85674.0,
+        "after": 85674.0,
+        "delta": 0.0
+      },
+      "flare_device_kv_pages": {
+        "before": 85674.0,
+        "after": 85674.0,
+        "delta": 0.0
+      },
+      "flare_kv_page_tokens": {
+        "before": 128.0,
+        "after": 128.0,
+        "delta": 0.0
+      },
+      "flare_total_kv_tokens": {
+        "before": 10966272.0,
+        "after": 10966272.0,
+        "delta": 0.0
+      },
+      "flare_free_kv_tokens": {
+        "before": 106240.0,
+        "after": 47104.0,
+        "delta": -59136.0
+      },
+      "flare_cached_kv_tokens": {
+        "before": 10641536.0,
+        "after": 10445440.0,
+        "delta": -196096.0
+      },
+      "process_resident_memory_bytes": {
+        "before": 402201378816.0,
+        "after": 401790156800.0,
+        "delta": -411222016.0
+      },
+      "flare_input_cache_metadata_misses_total": {
+        "before": 1.0,
+        "after": 1.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_payload_misses_total": {
+        "before": 1.0,
+        "after": 1.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_staging_limit": {
+        "before": 21864468.0,
+        "after": 21864468.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_memory_limit": {
+        "before": 26843545600.0,
+        "after": 26843545600.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_memory_records": {
+        "before": 2.0,
+        "after": 2.0,
+        "delta": 0.0
+      },
+      "flare_input_cache_memory_bytes": {
+        "before": 3751804.0,
+        "after": 3751804.0,
+        "delta": 0.0
+      }
+    },
+    "pass": true
+  },
+  "mem_end": {
+    "mem_avail_gib": 216.8,
+    "swap_used_mib": 67.36,
+    "flare_procs": [
+      {
+        "pid": 504805,
+        "rss_gib": 374.24
+      },
+      {
+        "pid": 504806,
+        "rss_gib": 374.85
+      }
+    ]
+  }
+}
