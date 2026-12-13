@@ -33,24 +33,24 @@ DEFAULT_CORE_GB202 = "/data/hyperflare/packages/gb202-tp4/model.safetensors"
 HF_MODEL = {
     "id": HF_MODEL_ID,
     "order": 20,
-    "name": "DeepSeek V4.1 Flash 1017 · 极速模式 (4+4)",
-    "code": "HyperFlare · 2×TP4 · 32并发 · Vision + 内存KV",
+    "name": "DeepSeek V4.1 Flash 1017 · 极速模式 V3 (4+4)",
+    "code": "HyperFlare V3 · 2×TP4 · 32并发 · 21.9M GPU KV",
     "port": HF_PORT_A,
     "ports": list(HF_PORTS),
     "served": "DeepSeek-V4.1-Flash-1017",
     "spec": "DSpark 7-draft",
-    "arch": "2×TP4 (NUMA0 GPU0-3 + NUMA1 GPU4-7) · Rust Helios · FP4 主KV + RAM 卸载",
+    "arch": "2×TP4 (NUMA0 GPU0-3 + NUMA1 GPU4-7) · Rust Helios · 21.93M FP4 KV + CPU ZKV1 卸载",
     "hardware": "RTX PRO 6000D × 8 · tf500 (0 跨 UPI)",
     "ready_timeout": 1800,
     "bench": {
         "kind": "text",
-        "dec": "预计 380–460 (C=1) · ~2.4k (C=8) · 32c 极速",
-        "pre": "预计 40k–50k (单实例) · 80k–100k (双实例)",
+        "dec": "3,383 · 32路实测（重叠 3,666 · dsh单流 561）",
+        "pre": "68,056 · 8卡冷P实测（单流 33,000）",
         "title": (
-            "HyperFlare 4+4 双实例极速模式（保留 Vision + DSpark 7-draft，关闭 row-shard-attention 省 2.32 GiB/卡）："
-            "双路 NUMA 物理隔离（0 跨 UPI 通信），插会话抗卡顿（#661/#681 小块穿插），"
-            "GPU 主 KV ~21–23M + 双路 NUMA 本地 RAM 卸载（200G×2 + GPU rANS 无损压缩 ≈ 150M+ 热前缀）。"
-            "如需 64 并发 512K–1M 同时在飞，可一键切回 TP8+DP8 卡片。"
+            "2026-12-13 HyperFlare 4+4 V3 深度优化 48/48 格全量实测（packed-prefill + pairwise 线程调优 + "
+            "budget=80 + -512M 显存扩容 + CPU ZKV1 4.95× 无损压缩）：8 卡冷 Prefill 峰 68,056 tok/s（48/48 均 +22.9%），"
+            "C=32 满并发 Decode 峰 3,383 / 重叠 3,666 tok/s，GPU 主 KV 21.93M（+13.6%，5,188 快照槽）+ "
+            "400G NUMA 本地 DRAM 无损卸载（等效 ~490M+），真实 dsh 单路 560.6 / C=32 墙钟 1,492.5 tok/s，0 OOM / 0 抢占。"
         ),
     },
     "options": [
@@ -78,7 +78,7 @@ HF_MODEL = {
             "label": "内存 KV 卸载池（每槽）",
             "default": "200",
             "choices": [
-                ["200", "200 GiB/槽（共 400G · 等效 150M+ · 推荐）"],
+                ["200", "200 GiB/槽（共 400G · CPU ZKV1 等效 ~490M+ · 推荐）"],
                 ["128", "128 GiB/槽（共 256G · 高余量）"],
                 ["320", "320 GiB/槽（仅限 Engram=disk）"],
                 ["0", "关（仅 GPU KV 池）"],
@@ -87,11 +87,11 @@ HF_MODEL = {
         {
             "key": "kv_compression",
             "label": "内存 KV 无损压缩",
-            "default": "off",
+            "default": "cpu",
             "choices": [
-                ["off", "关（原始字节 · 零延迟推荐，400G≈90M tokens）"],
-                ["cpu", "CPU Zstd 压缩（需含 codec 核心）"],
-                ["gpu", "GPU rANS 无损压缩（需含 GPU codec 核心）"],
+                ["cpu", "CPU ZKV1 无损压缩（4.95× · 零显存/SM抢占 · V3 推荐）"],
+                ["off", "关（原始字节 · 400G≈120M tokens）"],
+                ["gpu", "GPU GKV1 无损压缩（略慢于 CPU，仅对照用）"],
             ],
         },
         {
@@ -114,11 +114,21 @@ HF_MODEL = {
             ],
         },
         {
+            "key": "mtp_token_budget",
+            "label": "MTP 验证 Token 预算",
+            "default": "80",
+            "choices": [
+                ["80", "80（V3 实测最速 · 满载 +3.8%~5.1% · 推荐）"],
+                ["96", "96（均衡）"],
+                ["128", "128（V2 基线）"],
+            ],
+        },
+        {
             "key": "core_path",
             "label": "Runtime Core 包",
             "default": DEFAULT_CORE_CUSTOM,
             "choices": [
-                [DEFAULT_CORE_CUSTOM, "84G 6000D 定制版（保留 Vision + T→0 + 大 KV）"],
+                [DEFAULT_CORE_CUSTOM, "84G 6000D V3 定制版（packed-prefill + pairwise 调优 + Vision）"],
                 [DEFAULT_CORE_GB202, "官方 gb202 预编译包（对照用）"],
             ],
         },
@@ -130,7 +140,7 @@ HF_MODEL = {
         },
         {
             "when": {},
-            "text": "双路 NUMA 物理隔离：GPU 0–3 绑定 NUMA 0，GPU 4–7 绑定 NUMA 1，0 跨 UPI 通信；保留 Vision（整机 8 路图像）与 DSpark 7-draft，启动前自动校验每槽 mem_guard 红线（硬留 ≥64 GiB/槽，重启清零）。",
+            "text": "V3 默认配置：-512M 显存预留扩容至 21.93M GPU FP4 KV（每实例 10.97M / 2,594 快照槽），叠加双路 NUMA 400G DRAM + CPU ZKV1 4.95× 无损压缩（0 显存开销、Swap Δ=0），48/48 格冷 Prefill 均提速 +22.9%。",
         },
         {
             "when": {},
@@ -145,11 +155,12 @@ def build(options: dict, port: int = HF_PORT_A, *, host: str = "127.0.0.1") -> t
     per_inst = int(options.get("per_inst_concurrency", "16"))
     engram = str(options.get("engram_storage", "ram"))
     prefix_gib = int(options.get("prefix_cache_gib", "200"))
-    compression = str(options.get("kv_compression", "off"))
+    compression = str(options.get("kv_compression", "cpu"))
     if prefix_gib == 0:
         compression = "off"
     policy = str(options.get("scheduler_policy", "balanced"))
     mtp_drafts = int(options.get("mtp_drafts", "7"))
+    mtp_budget = int(options.get("mtp_token_budget", "80"))
     core_path = str(options.get("core_path", DEFAULT_CORE_CUSTOM))
     port_a = int(port)
     port_b = port_a + 1
@@ -162,6 +173,10 @@ def build(options: dict, port: int = HF_PORT_A, *, host: str = "127.0.0.1") -> t
         lossless_kv_compression=compression,
         scheduler_policy=policy,
         mtp_draft_tokens=mtp_drafts,
+        mtp_token_budget=mtp_budget,
+        mtp_alpha=1.0,
+        gpu_memory_reserve_gib=0.5,
+        prefix_cache_background_batch_mib=16,
         port_a=port_a,
         port_b=port_b,
     )
@@ -180,10 +195,13 @@ def build(options: dict, port: int = HF_PORT_A, *, host: str = "127.0.0.1") -> t
         "PER_INST_CONCURRENCY": str(per_inst),
         "ENGRAM_STORAGE": engram,
         "PREFIX_CACHE_GIB": str(prefix_gib),
+        "PREFIX_CACHE_BG_BATCH_MIB": "16",
         "KV_COMPRESSION": compression,
         "SCHEDULER_POLICY": policy,
         "MTP_DRAFTS": str(mtp_drafts),
-        "MTP_TOKEN_BUDGET": "128",
+        "MTP_TOKEN_BUDGET": str(mtp_budget),
+        "MTP_ALPHA": "1.0",
+        "GPU_RESERVE_GIB": "0.5",
         "CORE_PATH": core_path,
     }
     return env, ["/bin/bash", str(script_path)]
@@ -192,7 +210,7 @@ def build(options: dict, port: int = HF_PORT_A, *, host: str = "127.0.0.1") -> t
 def tags(options: dict) -> list[str]:
     per_inst = int(options.get("per_inst_concurrency", "16"))
     res = [
-        "HyperFlare",
+        "HyperFlare V3",
         "2×TP4",
         f"{per_inst * 2}并发",
         "Vision",
@@ -203,7 +221,7 @@ def tags(options: dict) -> list[str]:
     res.append("Engram-RAM" if engram == "ram" else "Engram-Disk")
     prefix_gib = int(options.get("prefix_cache_gib", "200"))
     if prefix_gib > 0:
-        comp = options.get("kv_compression", "off")
+        comp = options.get("kv_compression", "cpu")
         res.append(f"RAM-KV {prefix_gib * 2}G({comp})")
     if options.get("scheduler_policy", "balanced") == "balanced":
         res.append("抗卡顿")

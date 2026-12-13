@@ -77,12 +77,16 @@ def test_console_card_build_and_tags_and_guard():
     assert env["PORT_B"] == "30002"
     assert env["PER_INST_CONCURRENCY"] == "16"
     assert env["PREFIX_CACHE_GIB"] == "200"
-    assert env["KV_COMPRESSION"] == "off"
+    assert env["PREFIX_CACHE_BG_BATCH_MIB"] == "16"
+    assert env["KV_COMPRESSION"] == "cpu"
+    assert env["MTP_TOKEN_BUDGET"] == "80"
+    assert env["MTP_ALPHA"] == "1.0"
+    assert env["GPU_RESERVE_GIB"] == "0.5"
     assert cmd[0] == "/bin/bash"
     assert cmd[1].endswith("start-hyperflare-4x2.sh")
 
     tags = hf_card.tags(opts)
-    assert "HyperFlare" in tags and "2×TP4" in tags and "32并发" in tags and "Vision" in tags
+    assert "HyperFlare V3" in tags and "2×TP4" in tags and "32并发" in tags and "Vision" in tags and "RAM-KV 400G(cpu)" in tags
 
     # Invalid combo: Engram=RAM + 320G/socket prefix cache must be rejected by mem_guard
     bad = dict(opts, engram_storage="ram", prefix_cache_gib="320")
