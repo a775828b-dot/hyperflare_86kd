@@ -1092,7 +1092,7 @@ def test_standalone_router_accepts_chunked_request_body_and_keeps_sticky():
         with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=5) as sock:
             sock.sendall(
                 b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
-                b"Transfer-Encoding: chunked\r\n\r\n" + wire
+                b"Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n" + wire
             )
             data = b""
             while chunk := sock.recv(65536):
@@ -1103,7 +1103,7 @@ def test_standalone_router_accepts_chunked_request_body_and_keeps_sticky():
     try:
         msgs = [{"role": "user", "content": "chunked session opening"}]
         head1, body1 = post_chunked({"model": "DeepSeek-V4.1-Flash", "messages": msgs})
-        assert head1.startswith(b"HTTP/1.0 200"), head1
+        assert head1.startswith(b"HTTP/1.1 200"), head1
         first_port = json.loads(body1)["backend_port"]
         got = (recv_a if first_port == port_a else recv_b)[-1]
         assert got["body"]["messages"] == msgs  # the body really reached the backend
@@ -1268,7 +1268,7 @@ def test_standalone_router_rejects_malformed_and_oversized_chunked_body():
         with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=5) as sock:
             sock.sendall(
                 b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
-                b"Transfer-Encoding: chunked\r\n\r\n" + wire
+                b"Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n" + wire
             )
             data = b""
             while chunk := sock.recv(65536):
@@ -1278,12 +1278,12 @@ def test_standalone_router_rejects_malformed_and_oversized_chunked_body():
     try:
         # Missing CRLF after chunk payload -> 400
         head_bad = send_raw_chunked(b"4\r\nabcdBAD0\r\n\r\n")
-        assert head_bad.startswith(b"HTTP/1.0 400"), head_bad
+        assert head_bad.startswith(b"HTTP/1.1 400"), head_bad
 
         # Declared chunk larger than MAX_BODY_BYTES -> 413
         oversized_hex = f"{sr.MAX_BODY_BYTES + 1:x}".encode("ascii")
         head_big = send_raw_chunked(oversized_hex + b"\r\n")
-        assert head_big.startswith(b"HTTP/1.0 413"), head_big
+        assert head_big.startswith(b"HTTP/1.1 413"), head_big
     finally:
         server.shutdown()
         server.server_close()
@@ -1346,4 +1346,104 @@ def test_anthropic_top_level_system_and_responses_instructions_isolation():
     assert ra1 and ra2 and rb1
     assert ra1[0] == ra2[0], "Same Responses instructions + turn1 must stay sticky across turns"
     assert ra1[0] != rb1[0], "Different Responses `instructions` must not collide on identical turn1"
+
+
+def test_standalone_router_http11_keepalive_and_chunked_sse_reuse():
+    """HTTP/1.1 clients must reuse a single persistent TCP socket across JSON & streaming SSE requests."""
+    import http.client
+    import standalone_4x2_router as sr
+
+    sse_payload = (
+        b'data: {"id":"cmpl-ka","model":"DeepSeek-V4.1-Flash","choices":[{"delta":{"content":"hi"}}]}\n\n'
+        b'data: [DONE]\n\n'
+    )
+
+    class SseMock(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/health":
+                body = b'{"status":"ok"}'
+            elif self.path == "/v1/models":
+                body = b'{"object":"list","data":[{"id":"DeepSeek-V4.1-Flash","object":"model"}]}'
+            else:
+                body = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n:
+                self.rfile.read(n)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(sse_payload[:28])
+            self.wfile.flush()
+            self.wfile.write(sse_payload[28:])
+            self.wfile.flush()
+
+    srv_a = ThreadingHTTPServer(("127.0.0.1", 0), SseMock)
+    port_a = srv_a.server_address[1]
+    threading.Thread(target=srv_a.serve_forever, daemon=True).start()
+
+    probe = dp.BackendModeProbe(host="127.0.0.1", tp8_port=0, hf_ports=(port_a,), cache_ttl_s=60.0)
+    router = dp.HyperFlareDualRouter(ports=(port_a,))
+    r_srv = sr.StreamingRouterHTTPServer(
+        ("127.0.0.1", 0), sr.make_streaming_router_handler(probe, router, api_key="ka-key")
+    )
+    r_port = r_srv.server_address[1]
+    threading.Thread(target=r_srv.serve_forever, daemon=True).start()
+
+    conn = http.client.HTTPConnection("127.0.0.1", r_port, timeout=5)
+    try:
+        # 1. /health over HTTP/1.1 Keep-Alive
+        conn.request("GET", "/health", headers={"Connection": "keep-alive"})
+        r1 = conn.getresponse()
+        r1.read()
+        assert r1.status == 200 and r1.version == 11 and r1.will_close is False
+        sock_id = id(conn.sock)
+
+        # 2. /v1/models on the EXACT SAME socket
+        conn.request("GET", "/v1/models", headers={"Authorization": "Bearer ka-key", "Connection": "keep-alive"})
+        r2 = conn.getresponse()
+        m2 = json.loads(r2.read())
+        assert r2.status == 200 and r2.will_close is False and id(conn.sock) == sock_id
+        assert "DeepSeek-V4.1-Flash-1214" in {x["id"] for x in m2["data"]}
+
+        # 3. Streaming SSE POST on the EXACT SAME socket (must use Transfer-Encoding: chunked and stay open!)
+        body = json.dumps({"model": "DeepSeek-V4.1-Flash-1017", "messages": [{"role": "user", "content": "ping"}]}).encode()
+        conn.request(
+            "POST",
+            "/v1/chat/completions",
+            body=body,
+            headers={"Authorization": "Bearer ka-key", "Content-Type": "application/json", "Connection": "keep-alive"},
+        )
+        r3 = conn.getresponse()
+        raw3 = r3.read()
+        assert r3.status == 200 and r3.chunked is True and r3.will_close is False and id(conn.sock) == sock_id
+        assert b'"model":"DeepSeek-V4.1-Flash-1017"' in raw3 and b"[DONE]" in raw3
+
+        # 4. Follow-up streaming SSE POST STILL reusing the EXACT SAME socket!
+        conn.request(
+            "POST",
+            "/v1/chat/completions",
+            body=body,
+            headers={"Authorization": "Bearer ka-key", "Content-Type": "application/json", "Connection": "keep-alive"},
+        )
+        r4 = conn.getresponse()
+        raw4 = r4.read()
+        assert r4.status == 200 and r4.chunked is True and r4.will_close is False and id(conn.sock) == sock_id
+        assert b'"model":"DeepSeek-V4.1-Flash-1017"' in raw4
+    finally:
+        conn.close()
+        r_srv.shutdown()
+        r_srv.server_close()
+        srv_a.shutdown()
+        srv_a.server_close()
+
 

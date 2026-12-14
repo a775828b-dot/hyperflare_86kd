@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 from urllib.parse import unquote, urlsplit
 
@@ -56,21 +57,37 @@ def make_streaming_router_handler(
     """Build an HTTP handler supporting full SSE streaming + JSON passthrough across 2xTP4."""
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "HyperFlare4x2Router/1.0"
-        protocol_version = "HTTP/1.0"
+        server_version = "HyperFlare4x2Router/1.1"
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 60.0
 
         def log_message(self, *_args):
             pass
 
-        def _send_json(self, code: int, obj: dict) -> None:
+        def _write_chunked(self, data: bytes, *, flush: bool = False) -> None:
+            if not data:
+                return
+            self.wfile.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+            if flush:
+                self.wfile.flush()
+
+        def _send_json(self, code: int, obj: dict, *, close: bool = False) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            if close:
+                self.close_connection = True
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "close")
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            else:
+                self.send_header("Connection", "keep-alive")
+                self.send_header("Keep-Alive", "timeout=60")
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
 
         def _check_auth(self) -> bool:
             if not api_key:
@@ -141,28 +158,30 @@ def make_streaming_router_handler(
                 )
 
             if not decoded.startswith("/v1/") or any(part in (".", "..") for part in decoded.split("/")) or "\\" in decoded:
-                return self._send_json(404, {"error": "only /v1/ paths allowed"})
+                return self._send_json(404, {"error": "only /v1/ paths allowed"}, close=True)
 
             if not self._check_auth():
-                return self._send_json(401, {"error": "invalid or missing API key"})
+                return self._send_json(401, {"error": "invalid or missing API key"}, close=True)
 
             raw_length = self.headers.get("Content-Length")
             try:
                 length = int(raw_length) if raw_length is not None else 0
             except ValueError:
-                return self._send_json(400, {"error": "invalid Content-Length"})
+                return self._send_json(400, {"error": "invalid Content-Length"}, close=True)
             if length < 0 or length > MAX_BODY_BYTES:
-                return self._send_json(413, {"error": "request body too large"})
+                return self._send_json(413, {"error": "request body too large"}, close=True)
 
             if raw_length is None and "chunked" in self.headers.get("Transfer-Encoding", "").lower():
                 # Without this a chunked upload was forwarded as an empty body and routed keyless.
                 body, chunk_status = self._read_chunked_body()
                 if body is None:
                     err_msg = "request body too large" if chunk_status == 413 else "invalid chunked body"
-                    return self._send_json(chunk_status, {"error": err_msg})
+                    return self._send_json(chunk_status, {"error": err_msg}, close=True)
                 body = body or None
             else:
                 body = self.rfile.read(length) if length > 0 else None
+                if body is not None and len(body) != length:
+                    return self._send_json(400, {"error": "truncated request body"}, close=True)
             payload = None
             if body:
                 try:
@@ -221,6 +240,15 @@ def make_streaming_router_handler(
                 try:
                     if conn.sock is not None:
                         conn.sock.settimeout(upstream_timeout_s)
+                        try:
+                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        except OSError:
+                            pass
+                    if getattr(self, "connection", None) is not None:
+                        try:
+                            self.connection.settimeout(upstream_timeout_s)
+                        except OSError:
+                            pass
                     req_path = parsed.path + ("?" + parsed.query if parsed.query else "")
                     conn.request(self.command, req_path, body=out_body, headers=fwd_headers)
                     resp = conn.getresponse()
@@ -253,49 +281,92 @@ def make_streaming_router_handler(
                         self.send_header("Content-Length", str(len(raw_resp)))
                         self.send_header("X-HF-Backend-Port", str(dest_port))
                         self.send_header("X-HF-Route", lease.reason)
-                        self.send_header("Connection", "close")
+                        if self.close_connection:
+                            self.send_header("Connection", "close")
+                        else:
+                            self.send_header("Connection", "keep-alive")
+                            self.send_header("Keep-Alive", "timeout=60")
                         self.end_headers()
                         headers_sent = True
                         self.wfile.write(raw_resp)
+                        self.wfile.flush()
                     else:
+                        no_body = (
+                            self.command == "HEAD"
+                            or status_code in (204, 304)
+                            or 100 <= status_code < 200
+                        )
+                        use_chunked = (
+                            not no_body
+                            and self.request_version >= "HTTP/1.1"
+                            and not self.close_connection
+                        )
+                        if not no_body and not use_chunked:
+                            self.close_connection = True
                         self.send_response(resp.status, resp.reason)
                         for k, v in resp.getheaders():
                             if k.lower() not in dp.HOP_HEADERS:
                                 self.send_header(k, v)
                         self.send_header("X-HF-Backend-Port", str(dest_port))
                         self.send_header("X-HF-Route", lease.reason)
-                        self.send_header("Connection", "close")
+                        if use_chunked:
+                            self.send_header("Transfer-Encoding", "chunked")
+                            self.send_header("Connection", "keep-alive")
+                            self.send_header("Keep-Alive", "timeout=60")
+                        elif no_body and not self.close_connection:
+                            self.send_header("Content-Length", "0")
+                            self.send_header("Connection", "keep-alive")
+                            self.send_header("Keep-Alive", "timeout=60")
+                        else:
+                            self.send_header("Connection", "close")
                         self.end_headers()
                         headers_sent = True
-                        resp_id_buf = b""
-                        while True:
-                            chunk = resp.read1(65536)
-                            if not chunk:
-                                break
-                            if is_responses and captured_resp_id is None and 200 <= status_code < 300:
-                                if len(resp_id_buf) < 65536:
-                                    resp_id_buf += chunk
-                                    captured_resp_id = dp.extract_response_id(resp_id_buf)
-                            out_chunk = rewriter.feed(chunk) if rewriter is not None else chunk
-                            if out_chunk:
-                                self.wfile.write(out_chunk)
-                                if is_sse:
-                                    self.wfile.flush()
-                        if rewriter is not None:
-                            tail = rewriter.flush()
-                            if tail:
-                                self.wfile.write(tail)
-                                if is_sse:
-                                    self.wfile.flush()
+                        if not no_body:
+                            resp_id_buf = b""
+                            while True:
+                                chunk = resp.read1(65536)
+                                if not chunk:
+                                    break
+                                if is_responses and captured_resp_id is None and 200 <= status_code < 300:
+                                    if len(resp_id_buf) < 65536:
+                                        resp_id_buf += chunk
+                                        captured_resp_id = dp.extract_response_id(resp_id_buf)
+                                out_chunk = rewriter.feed(chunk) if rewriter is not None else chunk
+                                if out_chunk:
+                                    if use_chunked:
+                                        self._write_chunked(out_chunk, flush=is_sse)
+                                    else:
+                                        self.wfile.write(out_chunk)
+                                        if is_sse:
+                                            self.wfile.flush()
+                            if rewriter is not None:
+                                tail = rewriter.flush()
+                                if tail:
+                                    if use_chunked:
+                                        self._write_chunked(tail, flush=is_sse)
+                                    else:
+                                        self.wfile.write(tail)
+                                        if is_sse:
+                                            self.wfile.flush()
+                            if use_chunked:
+                                self.wfile.write(b"0\r\n\r\n")
+                                self.wfile.flush()
                     return
                 except (OSError, http.client.HTTPException):
-                    if not headers_sent:
+                    if headers_sent:
+                        self.close_connection = True
+                    else:
                         try:
                             self._send_json(502, {"error": "upstream request failed"})
                         except OSError:
                             pass
                     return
                 finally:
+                    if getattr(self, "connection", None) is not None:
+                        try:
+                            self.connection.settimeout(self.timeout)
+                        except OSError:
+                            pass
                     router.release(
                         lease,
                         ok=(200 <= status_code < 300),
