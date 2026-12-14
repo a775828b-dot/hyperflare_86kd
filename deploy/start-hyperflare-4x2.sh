@@ -20,6 +20,7 @@ source "${SCRIPT_DIR}/env.sh"
 
 FLARE_BIN="${FLARE_BIN:-${HYPERFLARE_ROOT}/bin/flare}"
 CORE_PATH="${CORE_PATH:-${HYPERFLARE_ROOT}/cores/ds41-86kd-tp4.safetensors}"
+SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-DeepSeek-V4.1-Flash-1017}"
 HOST="${HOST:-127.0.0.1}"
 PORT_A="${PORT_A:-30001}"
 PORT_B="${PORT_B:-30002}"
@@ -83,7 +84,7 @@ if [ ! -e "${CORE_PATH}" ]; then
 fi
 
 # Export all resolved parameters so the Python mem_guard helper sees defaults too
-export FLARE_BIN CORE_PATH HOST PORT_A PORT_B GPUS_A GPUS_B NUMA_A NUMA_B NUMA_MEM_POLICY \
+export FLARE_BIN CORE_PATH SERVED_MODEL_NAME HOST PORT_A PORT_B GPUS_A GPUS_B NUMA_A NUMA_B NUMA_MEM_POLICY \
        SOCKET_RAM_GIB MIN_SOCKET_HEADROOM_GIB PER_INST_CONCURRENCY ENGRAM_STORAGE \
        PREFIX_CACHE_GIB PREFIX_CACHE_BG_BATCH_MIB KV_COMPRESSION SCHEDULER_POLICY \
        MTP_DRAFTS MTP_TOKEN_BUDGET MTP_ALPHA GPU_RESERVE_GIB
@@ -118,9 +119,10 @@ summary = summarize_pair(inst_a, inst_b)
 core = os.environ["CORE_PATH"]
 host = os.environ["HOST"]
 flare = os.environ["FLARE_BIN"]
+served = os.environ["SERVED_MODEL_NAME"]
 
-cmd_a = inst_a.numactl_prefix() + [flare] + inst_a.flare_args(core, host=host)
-cmd_b = inst_b.numactl_prefix() + [flare] + inst_b.flare_args(core, host=host)
+cmd_a = inst_a.numactl_prefix() + [flare] + inst_a.flare_args(core, host=host, served_model_name=served)
+cmd_b = inst_b.numactl_prefix() + [flare] + inst_b.flare_args(core, host=host, served_model_name=served)
 
 print(f"MEM_GUARD_SUMMARY={shlex.quote(json.dumps(summary, ensure_ascii=False))}")
 print("CMD_A=(" + " ".join(shlex.quote(x) for x in cmd_a) + ")")

@@ -24,11 +24,24 @@ if str(_REPO_ROOT) not in sys.path:
 from hyperflare_86kd.ram_offload import build_tf500_pair, summarize_pair
 
 HF_MODEL_ID = "ds41-hf-4x2"
+HF_1214_MODEL_ID = "ds41-1214-hf-4x2"
+HF_MODEL_IDS = (HF_1214_MODEL_ID, HF_MODEL_ID)
+TP8_1214_MODEL_ID = "ds41-1214-tp8"
+TP8_MODEL_IDS = (TP8_1214_MODEL_ID, "ds41-86kd")
 HF_PORT_A = 30001
 HF_PORT_B = 30002
 HF_PORTS = (HF_PORT_A, HF_PORT_B)
 DEFAULT_CORE_CUSTOM = "/data/hyperflare/cores/ds41-86kd-tp4.safetensors"
+DEFAULT_CORE_1214 = "/data/hyperflare/cores/ds41-1214-86kd-tp4.safetensors"
 DEFAULT_CORE_GB202 = "/data/hyperflare/packages/gb202-tp4/model.safetensors"
+
+
+def is_hf_model(model_id: str | None) -> bool:
+    return model_id in HF_MODEL_IDS
+
+
+def is_tp8_model(model_id: str | None) -> bool:
+    return model_id in TP8_MODEL_IDS
 
 HF_MODEL = {
     "id": HF_MODEL_ID,
@@ -144,13 +157,62 @@ HF_MODEL = {
         },
         {
             "when": {},
-            "text": "与原「TP8 + DP8（64 并发 / 108M KV）」卡片并存，可随时在启动台一键互切（自动释放全部 8 卡显存后再拉起目标模式，:8000 网关自动无缝切流）。",
+            "text": "与原「TP8 + DP8（64 并发 / 108M KV）」及 1214 卡片并存，可随时在启动台一键互切（自动释放全部 8 卡显存后再拉起目标模式，:8000 网关自动无缝切流）。",
         },
     ],
 }
 
 
-def build(options: dict, port: int = HF_PORT_A, *, host: str = "127.0.0.1") -> tuple[dict, list[str]]:
+def _make_hf_1214_model() -> dict:
+    spec = {
+        **HF_MODEL,
+        "id": HF_1214_MODEL_ID,
+        "order": 5,
+        "name": "DeepSeek V4.1 Flash 1214 · 极速模式 V3 (4+4)",
+        "code": "HyperFlare V3 · 1214 · 2×TP4 · 32并发 · 21.9M GPU KV",
+        "served": "DeepSeek-V4.1-Flash-1214",
+        "options": [
+            (
+                {
+                    "key": "core_path",
+                    "label": "Runtime Core 包",
+                    "default": DEFAULT_CORE_1214,
+                    "choices": [
+                        [DEFAULT_CORE_1214, "84G 6000D V3 1214 定制版（packed-prefill + pairwise 调优 + Vision）"],
+                        [DEFAULT_CORE_CUSTOM, "84G 6000D V3 1017 定制版（回退对照）"],
+                    ],
+                }
+                if opt["key"] == "core_path"
+                else opt
+            )
+            for opt in HF_MODEL["options"]
+        ],
+        "notes": [
+            {
+                "when": {},
+                "text": "默认推荐卡片（DeepSeek-V4.1-Flash-1214 最新权重 + V3 极速核心）：对外统一入口仍为 :8000（http://<HOST_IP>:8000/v1），模型名 DeepSeek-V4.1-Flash-1214，同时自动兼容 DeepSeek-V4.1-Flash / DeepSeek-V4.1-Flash-1017 别名。",
+            },
+            HF_MODEL["notes"][1],
+            {
+                "when": {},
+                "text": "与「1214 TP8+DP8」及 1017 双模式卡片并存，可随时在启动台一键互切（自动释放全部 8 卡显存后再拉起目标模式，:8000 网关自动无缝切流）。",
+            },
+        ],
+    }
+    return spec
+
+
+HF_1214_MODEL = _make_hf_1214_model()
+
+
+def build(
+    options: dict,
+    port: int = HF_PORT_A,
+    *,
+    host: str = "127.0.0.1",
+    served_model_name: str = "DeepSeek-V4.1-Flash-1017",
+    default_core_path: str = DEFAULT_CORE_CUSTOM,
+) -> tuple[dict, list[str]]:
     """Validate NUMA mem_guard and build env + command for start-hyperflare-4x2.sh."""
     per_inst = int(options.get("per_inst_concurrency", "16"))
     engram = str(options.get("engram_storage", "ram"))
@@ -161,7 +223,7 @@ def build(options: dict, port: int = HF_PORT_A, *, host: str = "127.0.0.1") -> t
     policy = str(options.get("scheduler_policy", "balanced"))
     mtp_drafts = int(options.get("mtp_drafts", "7"))
     mtp_budget = int(options.get("mtp_token_budget", "80"))
-    core_path = str(options.get("core_path", DEFAULT_CORE_CUSTOM))
+    core_path = str(options.get("core_path", default_core_path))
     port_a = int(port)
     port_b = port_a + 1
 
@@ -202,9 +264,20 @@ def build(options: dict, port: int = HF_PORT_A, *, host: str = "127.0.0.1") -> t
         "MTP_TOKEN_BUDGET": str(mtp_budget),
         "MTP_ALPHA": "1.0",
         "GPU_RESERVE_GIB": "0.5",
+        "SERVED_MODEL_NAME": served_model_name,
         "CORE_PATH": core_path,
     }
     return env, ["/bin/bash", str(script_path)]
+
+
+def build_1214(options: dict, port: int = HF_PORT_A, *, host: str = "127.0.0.1") -> tuple[dict, list[str]]:
+    return build(
+        options,
+        port=port,
+        host=host,
+        served_model_name="DeepSeek-V4.1-Flash-1214",
+        default_core_path=DEFAULT_CORE_1214,
+    )
 
 
 def tags(options: dict) -> list[str]:
@@ -260,9 +333,9 @@ def expected_server(pid: int) -> bool:
 
 
 def _match_backend_cmdline(cmd: bytes, backend_id: str) -> bool:
-    if backend_id == HF_MODEL_ID:
+    if is_hf_model(backend_id):
         return b"start-hyperflare-4x2.sh" in cmd or b"/bin/flare" in cmd or b"flare\x00run" in cmd
-    if backend_id == "ds41-86kd":
+    if is_tp8_model(backend_id):
         return (
             b"start-tp8-fp4-card.sh" in cmd
             or b"start-sglang-plan.sh" in cmd
@@ -325,8 +398,8 @@ def stop_other_backend(
     Starting `ds41-hf-4x2` stops any lingering `ds41-86kd` (TP8+DP8, :30000).
     Starting `ds41-86kd` stops any lingering `ds41-hf-4x2` (HyperFlare 4+4, :30001/:30002).
     """
-    other_id = "ds41-86kd" if starting_model_id == HF_MODEL_ID else HF_MODEL_ID
-    other_ports = (30000,) if other_id == "ds41-86kd" else HF_PORTS
+    other_id = "ds41-86kd" if is_hf_model(starting_model_id) else HF_MODEL_ID
+    other_ports = (30000,) if is_tp8_model(other_id) else HF_PORTS
 
     pids = list(find_pids_fn(other_id))
     stopped: list[int] = []

@@ -93,6 +93,32 @@ def test_console_card_build_and_tags_and_guard():
     with pytest.raises(ValueError, match="mem_guard violation"):
         hf_card.build(bad, port=30001)
 
+    # 1214 card defaults: order=5 (default card), served=DeepSeek-V4.1-Flash-1214, 1214 core path
+    assert hf_card.HF_1214_MODEL["order"] < hf_card.HF_MODEL["order"]
+    assert hf_card.HF_1214_MODEL["served"] == "DeepSeek-V4.1-Flash-1214"
+    opts_1214 = {item["key"]: item["default"] for item in hf_card.HF_1214_MODEL["options"]}
+    env_1214, cmd_1214 = hf_card.build_1214(opts_1214, port=30001)
+    assert env_1214["SERVED_MODEL_NAME"] == "DeepSeek-V4.1-Flash-1214"
+    assert env_1214["CORE_PATH"] == hf_card.DEFAULT_CORE_1214
+    assert env_1214["KV_COMPRESSION"] == "cpu"
+    assert env_1214["MTP_TOKEN_BUDGET"] == "80"
+    assert cmd_1214[1].endswith("start-hyperflare-4x2.sh")
+    assert hf_card.is_hf_model(hf_card.HF_1214_MODEL_ID) is True
+    assert hf_card.is_tp8_model(hf_card.TP8_1214_MODEL_ID) is True
+
+    # 1214 model aliasing & /v1/models primary preservation
+    raw_1214 = json.dumps({"object": "list", "data": [{"id": "DeepSeek-V4.1-Flash-1214", "object": "model"}]}).encode()
+    aug_1214 = json.loads(dp.augment_models_payload(raw_1214))
+    assert aug_1214["data"][0]["id"] == "DeepSeek-V4.1-Flash-1214"
+    assert {"DeepSeek-V4.1-Flash-1214", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash"} <= {m["id"] for m in aug_1214["data"]}
+    rewritten, orig_m = dp.rewrite_model_alias(
+        b'{"model":"DeepSeek-V4.1-Flash-1017"}',
+        {"model": "DeepSeek-V4.1-Flash-1017"},
+        "DeepSeek-V4.1-Flash-1214",
+    )
+    assert orig_m == "DeepSeek-V4.1-Flash-1017"
+    assert json.loads(rewritten)["model"] == "DeepSeek-V4.1-Flash-1214"
+
 
 def test_mutual_exclusion_stop_other_backend_both_directions():
     # Direction 1: starting HyperFlare 4+4 stops lingering ds41-86kd (TP8+DP8, :30000)

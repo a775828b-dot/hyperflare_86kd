@@ -40,7 +40,7 @@ SESSION_HEADER_NAMES = frozenset({
     "x-conversation-id",
     "x-thread-id",
 })
-DEFAULT_ALIASES = ("DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash")
+DEFAULT_ALIASES = ("DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1214")
 HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -901,7 +901,7 @@ def rewrite_response_model(
 
 
 def augment_models_payload(raw_body: bytes, aliases: tuple[str, ...] = DEFAULT_ALIASES) -> bytes:
-    """Ensure `/v1/models` advertises `DeepSeek-V4.1-Flash-1017` first alongside aliases."""
+    """Advertise live backend model first (promoting canonical alias only for unversioned names)."""
     try:
         data = json.loads(raw_body)
     except ValueError:
@@ -912,6 +912,7 @@ def augment_models_payload(raw_body: bytes, aliases: tuple[str, ...] = DEFAULT_A
     template = next((item for item in data["data"] if isinstance(item, dict)), None)
     if template is None:
         return raw_body
+    live_primary = str(template.get("id") or "")
     changed = False
     for alias in aliases:
         if alias not in existing_ids:
@@ -920,8 +921,9 @@ def augment_models_payload(raw_body: bytes, aliases: tuple[str, ...] = DEFAULT_A
             data["data"].append(clone)
             existing_ids.add(alias)
             changed = True
-    # Keep canonical production model name first so clients picking data[0].id get it verbatim.
-    primary = aliases[0]
+    # Preserve a concrete versioned upstream model (e.g. 1214 or 1017) as data[0];
+    # only promote aliases[0] when upstream advertises the bare unversioned name.
+    primary = live_primary if (live_primary and live_primary != "DeepSeek-V4.1-Flash" and live_primary in aliases) else aliases[0]
     if data["data"] and isinstance(data["data"][0], dict) and data["data"][0].get("id") != primary:
         data["data"].sort(key=lambda item: 0 if isinstance(item, dict) and item.get("id") == primary else 1)
         changed = True
@@ -1223,7 +1225,7 @@ def make_standalone_dual_proxy_handler(
                     if lease.port is None:
                         return self._send_json(502, {"error": "no healthy hyperflare backend"})
                     dest_port = lease.port
-                    out_body, client_model = rewrite_model_alias(body, payload, target["upstream_model"])
+                out_body, client_model = rewrite_model_alias(body, payload, target["upstream_model"])
 
                 fwd_headers = {
                     k: v
@@ -1265,7 +1267,7 @@ def make_standalone_dual_proxy_handler(
                         captured_resp_id = extract_response_id(raw_resp)
                     if self.command == "GET" and decoded == "/v1/models" and status_code == 200:
                         raw_resp = augment_models_payload(raw_resp)
-                    elif target["mode"] == "hyperflare-4x2" and client_model and status_code == 200:
+                    elif client_model and status_code == 200:
                         raw_resp = rewrite_response_model(raw_resp, target["upstream_model"], client_model)
                     self.send_response(resp.status, resp.reason)
                     for k, v in resp.getheaders():
