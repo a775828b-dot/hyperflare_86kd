@@ -33,6 +33,7 @@ IMAGE_CONCURRENCY="${IMAGE_CONCURRENCY:-8}"
 ROW_SHARD_PREFILL="${ROW_SHARD_PREFILL:-1}"
 ROW_SHARD_ATTENTION="${ROW_SHARD_ATTENTION:-1}"
 PACKED_PREFILL="${PACKED_PREFILL:-1}"
+EXPERT_SCALE_COMPRESSION="${EXPERT_SCALE_COMPRESSION:-native}"
 AUTOTUNE_EFFORT="${AUTOTUNE_EFFORT:-default}"
 
 echo "=== [1/4] Safety Guard: checking GPUs ${GPUS} are free (< 2048 MiB used) ==="
@@ -63,8 +64,10 @@ export B12X_SM120_CONSUMER_PDL="${B12X_SM120_CONSUMER_PDL:-1}"
 export B12X_MHC_PDL="${B12X_MHC_PDL:-1}"
 export B12X_SM120_DSMEM_SPLIT="${B12X_SM120_DSMEM_SPLIT:-1}"
 export B12X_TC_GEMV_DSMEM_SPLIT="${B12X_TC_GEMV_DSMEM_SPLIT:-1}"
-# Critical for non-NVSwitch / dual-socket PCIe hosts: route mHC reduces through autotuned collectives.
-export HYPERFLARE_DISABLE_FUSED_MHC_ONESHOT="${HYPERFLARE_DISABLE_FUSED_MHC_ONESHOT:-1}"
+# On iommu=pt + RelaxedOrdering=1 + RMPcieP2PType=2 TP8 hosts (`flare doctor` 8/8 PASS),
+# fused Lamport rsag AllReduce + ClusterMhcPostYNorm runs in 7.12us (M=8) / 10.48us (M=16) /
+# 19.32us (M=32) with cos=0.999995 vs FP32. Set to 1 only on IOMMU=DMA-FQ hosts.
+export HYPERFLARE_DISABLE_FUSED_MHC_ONESHOT="${HYPERFLARE_DISABLE_FUSED_MHC_ONESHOT:-0}"
 
 EXPORT_ARGS=(
   export "${MODEL_DIR}"
@@ -76,7 +79,7 @@ EXPORT_ARGS=(
   --speculative-token-capacity "${SPEC_CAP}"
   --speculative-graph-budget "${SPEC_BUDGET}"
   --mla-compute-mode bf16
-  --expert-scale-compression csf
+  --expert-scale-compression "${EXPERT_SCALE_COMPRESSION}"
   --draft-head-quantization nvfp4
   --markov-head-quantization fp8
   --vocabulary-parallel-sampling

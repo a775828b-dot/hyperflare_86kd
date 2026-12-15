@@ -1,5 +1,5 @@
 diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
-index 25f374fd..c15c0135 100644
+index 25f374fd..06757db6 100644
 --- a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
 +++ b/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
 @@ -19,6 +19,7 @@ from b12x.preparation._efficiency import capture_autotune_effort
@@ -29,7 +29,7 @@ index 25f374fd..c15c0135 100644
              continue
          if name in (
              "dcp_phased",
-@@ -206,6 +209,34 @@ def _configs(query, device=None):
+@@ -206,6 +209,55 @@ def _configs(query, device=None):
                      )
              continue
          trimmed_wide = _is_trimmed_wide_plain(call)
@@ -45,9 +45,30 @@ index 25f374fd..c15c0135 100644
 +            or "twoshot_pairwise" in query.alternatives
 +        )
 +        if is_plain_oneshot and has_twoshot and int(call["size_packs"]) > 1024:
-+            # On non-switch PCIe, twoshot / twoshot_pairwise beats oneshot by 3x-295x
-+            # for >16 KiB while oneshot sweeps take up to 42 ms/call and break bucketing.
-+            if name in ("remote_push_full", "remote_push_rsag"):
++            # On non-switch PCIe, twoshot / twoshot_pairwise beats slow oneshot/pull
++            # sweeps, while remote_push_rsag with full (blocks, threads) grid excels on
++            # iommu=pt + RelaxedOrdering TP8 hosts (e.g. b=36, t=512: -17.7% vs b=16, t=256).
++            if name == "remote_push_rsag":
++                from .pcie_oneshot import _MAX_BLOCKS
++
++                pr_max = (
++                    _MAX_BLOCKS
++                    if trimmed_wide
++                    else _payload_ready_max_blocks(name, payload["setup"])
++                )
++                rsag_grids = tuple(
++                    dict.fromkeys(
++                        b for b in (min(blocks, pr_max), 16, 24, 32, pr_max) if b <= pr_max
++                    )
++                )
++                for count_threads in (128, 256, 512):
++                    for count_blocks in rsag_grids:
++                        yield CollectiveConfig(
++                            implementation=name,
++                            threads=count_threads,
++                            blocks=count_blocks,
++                        )
++            elif name == "remote_push_full":
 +                from .pcie_oneshot import _MAX_BLOCKS
 +
 +                pr_max = (
@@ -64,7 +85,7 @@ index 25f374fd..c15c0135 100644
          if name in _PAYLOAD_READY_TRANSPORTS:
              from .pcie_oneshot import _MAX_BLOCKS
  
-@@ -219,17 +250,10 @@ def _configs(query, device=None):
+@@ -219,17 +271,10 @@ def _configs(query, device=None):
              )
          else:
              yield CollectiveConfig(implementation=name, threads=threads, blocks=blocks)
@@ -83,7 +104,7 @@ index 25f374fd..c15c0135 100644
              )
  
              max_blocks = (
-@@ -245,15 +269,12 @@ def _configs(query, device=None):
+@@ -245,15 +290,12 @@ def _configs(query, device=None):
                  )
              if max_blocks not in base_grids:
                  base_grids = (*base_grids, max_blocks)
@@ -105,7 +126,7 @@ index 25f374fd..c15c0135 100644
                      yield CollectiveConfig(
                          implementation=name, threads=count_threads, blocks=count_blocks
                      )
-@@ -283,23 +304,10 @@ def _configs(query, device=None):
+@@ -283,23 +325,10 @@ def _configs(query, device=None):
                          implementation=name, threads=count_threads, blocks=count_blocks
                      )
          elif name in TWOSHOT_ALTERNATIVES:

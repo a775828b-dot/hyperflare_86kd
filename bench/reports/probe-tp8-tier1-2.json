@@ -1,0 +1,104 @@
+[
+  {
+    "label": "tier1_driver_only",
+    "ts": "2026-12-15T03:40:39Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 37592.7,
+        "d_tps": 453.9,
+        "d_single": 453.1,
+        "hit_pct": 100.0,
+        "acc": 2.505,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 76581.9,
+        "d_tps": 1483.2,
+        "d_single": 222.7,
+        "hit_pct": 100.0,
+        "acc": 3.39,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 78642.6,
+        "d_tps": 2128.1,
+        "d_single": 151.0,
+        "hit_pct": 100.0,
+        "acc": 2.782,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 79842.5,
+        "d_tps": 2882.1,
+        "d_single": 105.1,
+        "hit_pct": 100.0,
+        "acc": 2.735,
+        "preemptions": 0
+      },
+      "128Kx32": {
+        "cell": "128Kx32",
+        "p_tps": 79786.7,
+        "d_tps": 2597.8,
+        "d_single": 93.7,
+        "hit_pct": 100.0,
+        "acc": 2.393,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "tier1_2_native_fused_rsag",
+    "ts": "2026-12-15T06:00:02Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 49810.5,
+        "d_tps": 556.5,
+        "d_single": 555.4,
+        "hit_pct": 100.0,
+        "acc": 3.453,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 78607.2,
+        "d_tps": 1455.9,
+        "d_single": 215.6,
+        "hit_pct": 100.0,
+        "acc": 3.263,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 80402.8,
+        "d_tps": 2239.0,
+        "d_single": 164.7,
+        "hit_pct": 100.0,
+        "acc": 3.214,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 79383.1,
+        "d_tps": 2860.3,
+        "d_single": 98.8,
+        "hit_pct": 100.0,
+        "acc": 2.549,
+        "preemptions": 0
+      },
+      "128Kx32": {
+        "cell": "128Kx32",
+        "p_tps": 81606.4,
+        "d_tps": 2637.4,
+        "d_single": 91.4,
+        "hit_pct": 100.0,
+        "acc": 2.298,
+        "preemptions": 0
+      }
+    }
+  }
+]

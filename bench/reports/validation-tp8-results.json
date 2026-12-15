@@ -1,64 +1,63 @@
 {
-  "started_at": "2026-12-14T23:07:02Z",
+  "started_at": "2026-12-15T06:02:48Z",
   "port": 8000,
   "model": "DeepSeek-V4.1-Flash-1214",
   "keepalive": {
     "pass": true,
     "models_reused_single_socket": true,
     "models_keepalive_5x_ms": [
-      0.447,
-      0.262,
-      0.24,
-      0.21,
-      0.2
+      0.44,
+      0.29,
+      0.228,
+      0.213,
+      0.221
     ],
     "models_close_5x_ms": [
-      1.741,
-      1.743,
-      1.726,
-      1.544,
-      1.68
+      1.623,
+      2.295,
+      1.552,
+      1.777,
+      1.565
     ],
     "chat_sse_reused_single_socket": true,
     "chat_sse_hdr_5x_ms": [
-      0.83,
-      0.44,
-      0.38,
-      0.35,
-      0.34
+      0.64,
+      0.47,
+      0.36,
+      0.34,
+      0.33
     ],
     "chat_sse_total_5x_ms": [
-      9.98,
-      9.52,
-      9.29,
-      8.88,
-      8.62
+      14.48,
+      14.14,
+      14.03,
+      14.04,
+      14.06
     ]
   },
   "vision": {
     "pass": true,
     "shapes": {
       "ok": true,
-      "ttft_s": 0.0599,
+      "ttft_s": 0.0577,
       "text": "3 red circles and 2 blue squares."
     },
     "ocr_math": {
       "ok": true,
-      "ttft_s": 0.0611,
-      "text": "The exact text in the image is:\n\n**HF-TP8**\n**19 + 23 = ?**\n\nThe result of the math expression is:\n**42**"
+      "ttft_s": 0.0587,
+      "text": "Based on the image:\n\n* **Text tag:** HF-TP8\n* **Math expression:** 19 + 23 = 42"
     },
     "concurrent_8": {
       "ok_count": 8,
       "total": 8,
-      "wall_s": 0.538
+      "wall_s": 0.456
     }
   },
   "accuracy": {
     "math": {
       "ok": true,
-      "tps": 507.0,
-      "text": "287663, 6, 27",
-      "note": "347*829=287663, 2^20 mod 97=6, 10^6 mod 97=27 (reasoning enabled)"
+      "tps": 687.7,
+      "text": "We need answer exact integers. Need compute.\n\n1 347*829. 829*300=248700; *40=33160; *7=5803; total 287663? 248700+33160=281860; +5803=287663.\n\n2 2^20 mod 97. Compute. 2^10=1024 mod"
     },
     "derangement": {
       "ok": true,
@@ -67,74 +66,74 @@
     },
     "python_exec": {
       "ok": true,
-      "tps": 952.3
+      "tps": 975.2
     },
     "json_mode": {
       "ok": true,
-      "lat_s": 0.11
+      "lat_s": 0.102
     },
     "tool_calling": {
       "ok": true,
-      "lat_s": 0.127
+      "lat_s": 0.121
     },
     "chinese": {
       "ok": true,
-      "tps": 319.9,
-      "text": "张量并行中每层前向和反向都需要在多卡间交换中间激活或梯度，通信发生在模型的关键路径上，其延迟直接叠加到每步训练时间中。由于这类小规模、高频的集合通信无法像大块数据传输那样被带宽掩盖，延迟往往成为扩展效率的主要瓶颈。"
+      "tps": 303.3,
+      "text": "张量并行中每层前向/反向都要在卡间做 AllReduce 同步，通信延迟会直接串行叠加到计算关键路径上，卡越多、层越深，累积开销越显著。当单次通信延迟接近甚至超过单层计算时间时，扩展效率会急剧下降，因此低延迟互连（如 NVLink）对多卡张量并行的实际加速比至关重要。"
     },
     "niah_64k": {
       "ok": true,
-      "prompt_tokens": 65357,
-      "ttft_s": 0.8565,
-      "text": "TP8-NEEDLE-99230A6C"
+      "prompt_tokens": 65356,
+      "ttft_s": 0.8273,
+      "text": "TP8-NEEDLE-A7503D1D"
     },
     "niah_128k": {
       "ok": true,
-      "prompt_tokens": 130892,
-      "ttft_s": 1.7035,
-      "text": "TP8-NEEDLE-A08B804B"
+      "prompt_tokens": 130895,
+      "ttft_s": 1.6243,
+      "text": "TP8-NEEDLE-AC10C78F"
     },
     "niah_1m": {
       "ok": true,
-      "prompt_tokens": 1039824,
-      "ttft_s": 14.9892,
-      "text": "TP8-NEEDLE-6D0EAFEC"
+      "prompt_tokens": 1039820,
+      "ttft_s": 14.7006,
+      "text": "TP8-NEEDLE-6189AAFF"
     },
     "pass": true
   },
   "anti_stall": {
     "pass": true,
-    "decode_tps": 335.8,
+    "decode_tps": 328.9,
     "itl_p50_ms": 0.01,
-    "itl_p99_ms": 8.18,
-    "itl_max_ms": 220.72,
+    "itl_p99_ms": 8.31,
+    "itl_max_ms": 215.65,
     "stalls_over_250ms": 0,
-    "injected_64k_ttft_s": 1.0945
+    "injected_64k_ttft_s": 1.0697
   },
   "ram_offload": {
     "pass": true,
-    "cold_128k_ttft_s": 1.6673,
-    "hot_gpu_ttft_s": 0.0295,
-    "flushed_tokens": 33931896,
-    "dram_restore_ttft_s": 0.0687,
-    "dram_restore_speedup_x": 24.27,
-    "restore_cached_tokens": 130546,
-    "restore_prompt_tokens": 130548,
+    "cold_128k_ttft_s": 1.6314,
+    "hot_gpu_ttft_s": 0.029,
+    "flushed_tokens": 28972618,
+    "dram_restore_ttft_s": 0.308,
+    "dram_restore_speedup_x": 5.3,
+    "restore_cached_tokens": 130545,
+    "restore_prompt_tokens": 130547,
     "secret_verified": true,
     "swap_delta_mib": 0.0,
     "metrics_sample": {
       "flare_kv_codec_active{placement=\"cpu\"}": "1",
-      "flare_kv_codec_original_bytes_total{placement=\"cpu\"}": "188909518848",
-      "flare_kv_codec_stored_bytes_total{placement=\"cpu\"}": "18985058691",
+      "flare_kv_codec_original_bytes_total{placement=\"cpu\"}": "209675550720",
+      "flare_kv_codec_stored_bytes_total{placement=\"cpu\"}": "21867458547",
       "flare_kv_codec_failed_windows_total{placement=\"cpu\"}": "0",
-      "flare_kv_codec_transform_nanoseconds_total{placement=\"cpu\"}": "16737956533",
+      "flare_kv_codec_transform_nanoseconds_total{placement=\"cpu\"}": "20558023142",
       "flare_kv_codec_verification_failures_total{stage=\"stored\"}": "0",
       "flare_kv_codec_verification_failures_total{stage=\"original\"}": "0",
       "flare_host_cache_restores_total{tier=\"gpu\"}": "0",
-      "flare_host_cache_restores_total{tier=\"dram\"}": "0",
+      "flare_host_cache_restores_total{tier=\"dram\"}": "1",
       "flare_host_cache_restores_total{tier=\"nvme\"}": "0",
-      "flare_engram_gathers_total": "44960",
-      "flare_engram_gather_nanoseconds_total": "106905539109",
+      "flare_engram_gathers_total": "63856",
+      "flare_engram_gather_nanoseconds_total": "131454447780",
       "flare_engram_row_cache_hits_total": "0",
       "flare_engram_row_cache_misses_total": "0",
       "flare_engram_row_cache_evictions_total": "0",
@@ -150,6 +149,6 @@
       "flare_engram_disk_complete_nanoseconds_total": "0"
     }
   },
-  "completed_at": "2026-12-14T23:15:07Z",
+  "completed_at": "2026-12-15T06:09:40Z",
   "all_pass": true
 }
