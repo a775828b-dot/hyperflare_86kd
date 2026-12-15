@@ -1,0 +1,380 @@
+[
+  {
+    "label": "pure_vram_b128_a1.0_balanced",
+    "ts": "2026-12-14T22:17:58Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 47677.4,
+        "d_tps": 565.1,
+        "d_single": 564.0,
+        "hit_pct": 100.0,
+        "acc": 3.65,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 76137.9,
+        "d_tps": 1443.6,
+        "d_single": 194.5,
+        "hit_pct": 100.0,
+        "acc": 2.939,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77609.5,
+        "d_tps": 2074.9,
+        "d_single": 144.5,
+        "hit_pct": 100.0,
+        "acc": 2.739,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 78940.4,
+        "d_tps": 2834.1,
+        "d_single": 98.3,
+        "hit_pct": 100.0,
+        "acc": 2.473,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "b96_a1.0_balanced",
+    "ts": "2026-12-14T22:21:13Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 46995.9,
+        "d_tps": 470.0,
+        "d_single": 469.1,
+        "hit_pct": 100.0,
+        "acc": 2.903,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 76174.7,
+        "d_tps": 1446.5,
+        "d_single": 212.9,
+        "hit_pct": 100.0,
+        "acc": 3.14,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77691.4,
+        "d_tps": 2083.0,
+        "d_single": 144.2,
+        "hit_pct": 100.0,
+        "acc": 2.605,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 79028.9,
+        "d_tps": 2852.0,
+        "d_single": 99.3,
+        "hit_pct": 100.0,
+        "acc": 2.37,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "b160_a1.0_balanced",
+    "ts": "2026-12-14T22:23:57Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 46746.6,
+        "d_tps": 455.4,
+        "d_single": 454.5,
+        "hit_pct": 100.0,
+        "acc": 2.903,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 76229.6,
+        "d_tps": 1442.3,
+        "d_single": 218.1,
+        "hit_pct": 100.0,
+        "acc": 3.021,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77805.6,
+        "d_tps": 2122.1,
+        "d_single": 150.5,
+        "hit_pct": 100.0,
+        "acc": 2.742,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 79209.5,
+        "d_tps": 2831.2,
+        "d_single": 101.1,
+        "hit_pct": 100.0,
+        "acc": 2.651,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "b192_a1.0_balanced",
+    "ts": "2026-12-14T22:26:40Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 46714.5,
+        "d_tps": 452.3,
+        "d_single": 451.4,
+        "hit_pct": 100.0,
+        "acc": 2.675,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 75904.4,
+        "d_tps": 1435.5,
+        "d_single": 224.0,
+        "hit_pct": 100.0,
+        "acc": 3.25,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77432.6,
+        "d_tps": 2128.8,
+        "d_single": 151.6,
+        "hit_pct": 100.0,
+        "acc": 2.789,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 78878.7,
+        "d_tps": 2785.6,
+        "d_single": 98.2,
+        "hit_pct": 100.0,
+        "acc": 2.568,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "b256_a1.0_balanced",
+    "ts": "2026-12-14T22:29:23Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 46553.6,
+        "d_tps": 502.5,
+        "d_single": 501.5,
+        "hit_pct": 100.0,
+        "acc": 3.116,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 75477.2,
+        "d_tps": 1492.5,
+        "d_single": 205.2,
+        "hit_pct": 100.0,
+        "acc": 3.118,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77635.7,
+        "d_tps": 2077.5,
+        "d_single": 154.0,
+        "hit_pct": 100.0,
+        "acc": 2.832,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 78983.2,
+        "d_tps": 2813.0,
+        "d_single": 101.0,
+        "hit_pct": 100.0,
+        "acc": 2.626,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "b192_a0.85_balanced",
+    "ts": "2026-12-14T22:32:07Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 46767.6,
+        "d_tps": 468.1,
+        "d_single": 467.2,
+        "hit_pct": 100.0,
+        "acc": 2.971,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 76029.5,
+        "d_tps": 1436.8,
+        "d_single": 189.6,
+        "hit_pct": 100.0,
+        "acc": 3.001,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77719.1,
+        "d_tps": 2153.2,
+        "d_single": 144.7,
+        "hit_pct": 100.0,
+        "acc": 2.733,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 79248.6,
+        "d_tps": 2770.5,
+        "d_single": 100.0,
+        "hit_pct": 100.0,
+        "acc": 2.749,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "b256_a0.85_balanced",
+    "ts": "2026-12-14T22:34:48Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 45649.7,
+        "d_tps": 488.2,
+        "d_single": 487.3,
+        "hit_pct": 100.0,
+        "acc": 3.194,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 75832.4,
+        "d_tps": 1442.5,
+        "d_single": 206.6,
+        "hit_pct": 100.0,
+        "acc": 3.099,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77836.5,
+        "d_tps": 2218.0,
+        "d_single": 160.7,
+        "hit_pct": 100.0,
+        "acc": 3.142,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 79245.3,
+        "d_tps": 2787.7,
+        "d_single": 99.1,
+        "hit_pct": 100.0,
+        "acc": 2.64,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "b192_a1.0_throughput",
+    "ts": "2026-12-14T22:37:31Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 46354.9,
+        "d_tps": 430.0,
+        "d_single": 429.2,
+        "hit_pct": 100.0,
+        "acc": 2.53,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 75512.0,
+        "d_tps": 1448.0,
+        "d_single": 194.3,
+        "hit_pct": 100.0,
+        "acc": 3.062,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77688.2,
+        "d_tps": 2054.5,
+        "d_single": 150.5,
+        "hit_pct": 100.0,
+        "acc": 2.724,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 79127.4,
+        "d_tps": 2847.1,
+        "d_single": 97.9,
+        "hit_pct": 100.0,
+        "acc": 2.611,
+        "preemptions": 0
+      }
+    }
+  },
+  {
+    "label": "vmm_extend48M_b160_a1.0_balanced",
+    "ts": "2026-12-14T22:42:19Z",
+    "cells": {
+      "8Kx1": {
+        "cell": "8Kx1",
+        "p_tps": 45720.7,
+        "d_tps": 454.8,
+        "d_single": 454.0,
+        "hit_pct": 100.0,
+        "acc": 2.689,
+        "preemptions": 0
+      },
+      "32Kx8": {
+        "cell": "32Kx8",
+        "p_tps": 75916.3,
+        "d_tps": 1581.4,
+        "d_single": 204.2,
+        "hit_pct": 100.0,
+        "acc": 3.315,
+        "preemptions": 0
+      },
+      "32Kx16": {
+        "cell": "32Kx16",
+        "p_tps": 77354.5,
+        "d_tps": 2125.1,
+        "d_single": 157.8,
+        "hit_pct": 100.0,
+        "acc": 2.818,
+        "preemptions": 0
+      },
+      "32Kx32": {
+        "cell": "32Kx32",
+        "p_tps": 78715.2,
+        "d_tps": 2807.6,
+        "d_single": 99.0,
+        "hit_pct": 100.0,
+        "acc": 2.543,
+        "preemptions": 0
+      }
+    }
+  }
+]

@@ -1447,3 +1447,185 @@ def test_standalone_router_http11_keepalive_and_chunked_sse_reuse():
         srv_a.server_close()
 
 
+def test_standalone_router_http11_keepalive_tcp_nodelay_chunked_sse_and_upstream_pool():
+    """Verify HTTP/1.1 Keep-Alive socket reuse across /health, /v1/models, JSON, and chunked SSE,
+    plus TCP_NODELAY, upstream Keep-Alive pool reuse/stale-socket recovery, and single-port TP8 mode."""
+    import http.client
+    import socket
+
+    import standalone_4x2_router as sr
+
+    backend_state = {"peer_ports": [], "close_next": False, "nodelay_seen": []}
+
+    class KeepAliveBackendHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def _finish_conn(self) -> bool:
+            if backend_state["close_next"]:
+                backend_state["close_next"] = False
+                self.close_connection = True
+                return True
+            self.close_connection = False
+            return False
+
+        def do_GET(self):
+            backend_state["peer_ports"].append(self.client_address[1])
+            if self.path == "/health":
+                body = b'{"status":"ok"}'
+            else:
+                body = json.dumps({"object": "list", "data": [{"id": "DeepSeek-V4.1-Flash-1214"}]}).encode()
+            closing = self._finish_conn()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close" if closing else "keep-alive")
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+
+        def do_POST(self):
+            backend_state["peer_ports"].append(self.client_address[1])
+            length = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(length))
+            closing = self._finish_conn()
+            if req.get("stream"):
+                chunks = [
+                    b'data: {"id":"cmpl-1","model":"DeepSeek-V4.1-Flash-1214","choices":[{"delta":{"content":"hi"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close" if closing else "keep-alive")
+                self.end_headers()
+                for c in chunks:
+                    self.wfile.write(f"{len(c):x}\r\n".encode("ascii") + c + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            else:
+                body = json.dumps(
+                    {"id": "cmpl-2", "model": "DeepSeek-V4.1-Flash-1214", "choices": [{"message": {"content": "ok"}}]}
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close" if closing else "keep-alive")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveBackendHandler)
+    threading.Thread(target=backend.serve_forever, daemon=True).start()
+    bport = backend.server_address[1]
+
+    # Single-port TP8 mode behind the unified :8000 router
+    probe = dp.BackendModeProbe(host="127.0.0.1", tp8_port=0, hf_ports=(bport,), cache_ttl_s=60.0)
+    router = dp.HyperFlareDualRouter(ports=(bport,), max_inflight=32)
+    base_cls = sr.make_streaming_router_handler(probe, router, api_key="secret-k")
+
+    class InspectingHandler(base_cls):
+        def setup(self):
+            super().setup()
+            backend_state["nodelay_seen"].append(
+                self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+            )
+
+    server = sr.StreamingRouterHTTPServer(("127.0.0.1", 0), InspectingHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    rport = server.server_address[1]
+
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", rport, timeout=5)
+        auth_hdrs = {"Authorization": "Bearer secret-k", "Content-Type": "application/json"}
+
+        # 1. /health -> /v1/models -> JSON chat -> SSE chunked chat -> /v1/models on ONE persistent socket
+        conn.request("GET", "/health")
+        r1 = conn.getresponse()
+        assert r1.version == 11 and r1.status == 200
+        assert (r1.getheader("Connection") or "").lower() == "keep-alive"
+        assert json.loads(r1.read())["backend_ports"] == [bport]
+        client_local_port = conn.sock.getsockname()[1]
+
+        conn.request("GET", "/v1/models", headers=auth_hdrs)
+        r2 = conn.getresponse()
+        assert r2.version == 11 and r2.status == 200
+        assert (r2.getheader("Connection") or "").lower() == "keep-alive"
+        _ = json.loads(r2.read())
+        assert conn.sock.getsockname()[1] == client_local_port
+
+        # Non-streaming JSON with model aliasing
+        payload_json = json.dumps({"model": "DeepSeek-V4.1-Flash", "messages": [{"role": "user", "content": "a"}]})
+        conn.request("POST", "/v1/chat/completions", body=payload_json, headers=auth_hdrs)
+        r3 = conn.getresponse()
+        assert r3.version == 11 and r3.status == 200
+        assert (r3.getheader("Connection") or "").lower() == "keep-alive"
+        assert json.loads(r3.read())["model"] == "DeepSeek-V4.1-Flash"
+        assert conn.sock.getsockname()[1] == client_local_port
+
+        # Streaming SSE over HTTP/1.1 chunked Keep-Alive with model-alias rewrite
+        payload_sse = json.dumps(
+            {"model": "DeepSeek-V4.1-Flash", "stream": True, "messages": [{"role": "user", "content": "b"}]}
+        )
+        conn.request("POST", "/v1/chat/completions", body=payload_sse, headers=auth_hdrs)
+        r4 = conn.getresponse()
+        assert r4.version == 11 and r4.status == 200
+        assert (r4.getheader("Connection") or "").lower() == "keep-alive"
+        assert "chunked" in (r4.getheader("Transfer-Encoding") or "").lower()
+        sse_body = r4.read().decode("utf-8")
+        assert '"model":"DeepSeek-V4.1-Flash"' in sse_body and "[DONE]" in sse_body
+        assert conn.sock.getsockname()[1] == client_local_port
+
+        # Follow-up request on the SAME socket after SSE + verify upstream pool reused backend socket
+        conn.request("GET", "/v1/models", headers=auth_hdrs)
+        r5 = conn.getresponse()
+        assert r5.version == 11 and r5.status == 200
+        _ = r5.read()
+        assert conn.sock.getsockname()[1] == client_local_port
+        assert any(v != 0 for v in backend_state["nodelay_seen"]), "TCP_NODELAY must be enabled"
+
+        # Upstream socket reuse check: at least two proxied requests shared the same upstream peer port
+        proxied_ports = backend_state["peer_ports"][-4:]
+        assert len(set(proxied_ports)) < len(proxied_ports), f"expected upstream socket reuse, got {proxied_ports}"
+
+        # Stale upstream socket recovery: force backend to close next connection, then send another request
+        backend_state["close_next"] = True
+        conn.request("GET", "/v1/models", headers=auth_hdrs)
+        r6 = conn.getresponse()
+        assert r6.status == 200
+        _ = r6.read()
+        conn.request("GET", "/v1/models", headers=auth_hdrs)
+        r7 = conn.getresponse()
+        assert r7.status == 200
+        _ = r7.read()
+        assert conn.sock.getsockname()[1] == client_local_port
+        conn.close()
+
+        # 2. HTTP/1.0 client requesting SSE gets Connection: close (no illegal chunked framing)
+        with socket.create_connection(("127.0.0.1", rport), timeout=5) as sock:
+            body_b = payload_sse.encode("utf-8")
+            sock.sendall(
+                b"POST /v1/chat/completions HTTP/1.0\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Authorization: Bearer secret-k\r\n"
+                b"Content-Type: application/json\r\n"
+                + f"Content-Length: {len(body_b)}\r\n\r\n".encode("ascii")
+                + body_b
+            )
+            raw_10 = b""
+            while chunk := sock.recv(65536):
+                raw_10 += chunk
+        hdr_10, _, body_10 = raw_10.partition(b"\r\n\r\n")
+        assert hdr_10.startswith(b"HTTP/1.1 200")
+        assert b"Connection: close" in hdr_10
+        assert b"Transfer-Encoding: chunked" not in hdr_10
+        assert b"[DONE]" in body_10
+    finally:
+        server.shutdown()
+        server.server_close()
+        backend.shutdown()
+        backend.server_close()
+

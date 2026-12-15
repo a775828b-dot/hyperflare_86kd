@@ -54,11 +54,15 @@ class InstanceBudget:
     prefix_cache_background_batch_mib: int = 16
     min_socket_headroom_gib: float = 64.0
     numa_mem_policy: NumaMemPolicy = "membind"
+    tp_size: int = 4
+    max_concurrency_limit: int = 32
+    process_overhead_gib: float = PROCESS_OVERHEAD_GIB
+    kv_cache_extend: str | None = None
 
     @property
     def planned_ram_gib(self) -> float:
         engram = ENGRAM_RAM_GIB if self.engram_storage == "ram" else ENGRAM_DISK_CACHE_GIB
-        return round(engram + float(self.prefix_cache_memory_gib) + PROCESS_OVERHEAD_GIB, 2)
+        return round(engram + float(self.prefix_cache_memory_gib) + float(self.process_overhead_gib), 2)
 
     @property
     def projected_free_ram_gib(self) -> float:
@@ -66,19 +70,30 @@ class InstanceBudget:
 
     @property
     def estimated_ram_kv_tokens_raw(self) -> int:
-        """Conservative uncompressed capacity assuming 4 replicated rank copies in MemoryStore."""
+        """Conservative uncompressed capacity assuming `tp_size` replicated rank copies in MemoryStore."""
         if self.prefix_cache_memory_gib <= 0:
             return 0
-        per_rank_bytes = (self.prefix_cache_memory_gib * (1024**3)) // 4
+        per_rank_bytes = (self.prefix_cache_memory_gib * (1024**3)) // max(1, int(self.tp_size))
         return per_rank_bytes // BYTES_PER_KV_TOKEN_PER_RANK
 
     def validate(self) -> None:
-        if self.max_concurrency < 1 or self.max_concurrency > 32:
-            raise ValueError(f"per-instance max_concurrency must be in 1..32, got {self.max_concurrency}")
+        if self.max_concurrency < 1 or self.max_concurrency > self.max_concurrency_limit:
+            raise ValueError(
+                f"per-instance max_concurrency must be in 1..{self.max_concurrency_limit}, got {self.max_concurrency}"
+            )
         if self.prefix_cache_memory_gib < 0:
             raise ValueError("prefix_cache_memory_gib must be nonnegative")
         if self.lossless_kv_compression != "off" and self.prefix_cache_memory_gib == 0:
             raise ValueError("lossless_kv_compression requires prefix_cache_memory_gib > 0")
+        if self.kv_cache_extend is not None:
+            mode = self.kv_cache_extend.strip()
+            if mode and mode.lower() not in ("off", "auto", "ram"):
+                suffix = mode[-1].lower()
+                num_part = mode[:-1] if suffix in ("k", "m") else mode
+                if not num_part.isdigit() or int(num_part) <= 0:
+                    raise ValueError(
+                        f"kv_cache_extend must be off, auto, ram, or a positive token count (e.g. 512k, 48M), got {self.kv_cache_extend!r}"
+                    )
         if self.projected_free_ram_gib < self.min_socket_headroom_gib:
             raise ValueError(
                 f"NUMA {self.numa_node} mem_guard violation: planned={self.planned_ram_gib} GiB "
@@ -126,6 +141,8 @@ class InstanceBudget:
             "--memory-limit",
             reserve_arg,
         ]
+        if self.kv_cache_extend and self.kv_cache_extend.strip():
+            args.extend(["--kv-cache-extend", self.kv_cache_extend.strip()])
         if served_model_name:
             args.extend(["--served-model-name", served_model_name])
         if bypass_performance_check:
@@ -253,4 +270,72 @@ def summarize_pair(inst_a: InstanceBudget, inst_b: InstanceBudget) -> dict:
             }
             for inst in (inst_a, inst_b)
         ],
+    }
+
+
+def build_tp8_instance(
+    *,
+    max_concurrency: int = 32,
+    max_concurrency_limit: int = 64,
+    engram_storage: EngramStorageMode = "ram",
+    prefix_cache_memory_gib: int = 640,
+    lossless_kv_compression: CompressionMode = "cpu",
+    scheduler_policy: SchedulerPolicy = "balanced",
+    mtp_draft_tokens: int = 7,
+    mtp_token_budget: int = 160,
+    mtp_alpha: float = 1.0,
+    gpu_memory_reserve_gib: float = 1.25,
+    prefix_cache_background_batch_mib: int = 16,
+    host_ram_gib: float = 2048.0,
+    min_host_headroom_gib: float = 256.0,
+    port: int = 30000,
+    gpus: str = "0,1,2,3,4,5,6,7",
+    numa_nodes: int | str = "0,1",
+    numa_mem_policy: NumaMemPolicy = "interleave",
+    process_overhead_gib: float = 48.0,
+    kv_cache_extend: str | None = None,
+) -> InstanceBudget:
+    """Build and validate a single-instance TP8 budget (e.g., 8x RTX PRO 5000 72GB + 2.2 TiB DDR5).
+
+    Uses 1x Engram table in RAM (188.8 GiB) and accounts for 8 replicated rank copies in MemoryStore.
+    """
+    inst = InstanceBudget(
+        instance_id=0,
+        numa_node=numa_nodes,
+        gpus=gpus,
+        port=port,
+        socket_ram_gib=host_ram_gib,
+        engram_storage=engram_storage,
+        prefix_cache_memory_gib=prefix_cache_memory_gib,
+        lossless_kv_compression=lossless_kv_compression,
+        max_concurrency=max_concurrency,
+        scheduler_policy=scheduler_policy,
+        mtp_draft_tokens=mtp_draft_tokens,
+        mtp_token_budget=mtp_token_budget,
+        mtp_alpha=mtp_alpha,
+        gpu_memory_reserve_gib=gpu_memory_reserve_gib,
+        prefix_cache_background_batch_mib=prefix_cache_background_batch_mib,
+        min_socket_headroom_gib=min_host_headroom_gib,
+        numa_mem_policy=numa_mem_policy,
+        tp_size=8,
+        max_concurrency_limit=max_concurrency_limit,
+        process_overhead_gib=process_overhead_gib,
+        kv_cache_extend=kv_cache_extend,
+    )
+    inst.validate()
+    return inst
+
+
+def summarize_tp8(inst: InstanceBudget) -> dict:
+    return {
+        "tp_size": inst.tp_size,
+        "total_concurrency": inst.max_concurrency,
+        "total_planned_ram_gib": inst.planned_ram_gib,
+        "total_projected_free_ram_gib": inst.projected_free_ram_gib,
+        "estimated_ram_kv_tokens_raw": inst.estimated_ram_kv_tokens_raw,
+        "gpus": inst.gpus,
+        "port": inst.port,
+        "numa_node": inst.numa_node,
+        "numa_mem_policy": inst.numa_mem_policy,
+        "kv_cache_extend": inst.kv_cache_extend,
     }

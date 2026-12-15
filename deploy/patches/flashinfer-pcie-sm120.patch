@@ -1,45 +1,8 @@
-diff --git a/flashinfer/experimental/b12x/comm/pcie/_tuning.py b/flashinfer/experimental/b12x/comm/pcie/_tuning.py
---- a/flashinfer/experimental/b12x/comm/pcie/_tuning.py
-+++ b/flashinfer/experimental/b12x/comm/pcie/_tuning.py
-@@ -11,6 +11,7 @@
- 
- 
- PAIRWISE_THREADS = 128
-+PAIRWISE_THREAD_CHOICES = (128, 256, 512)
- PAIRWISE_BLOCKS = 8
- 
- 
-@@ -146,12 +147,12 @@
-     ):
-         if (
-             query.world_size != 4
--            or query.call["threads"] != PAIRWISE_THREADS
-+            or query.call["threads"] not in PAIRWISE_THREAD_CHOICES
-             or query.call["block_limit"] != PAIRWISE_BLOCKS
-             or query.call["transport"] != "push"
-         ):
-             raise ValueError(
--                "pairwise two-shot requires TP4 push with eight 128-thread CTAs"
-+                "pairwise two-shot requires TP4 push with eight 128/256/512-thread CTAs"
-             )
-     if query.surface.endswith(".lse_reduce_scatter"):
-         transport = query.call.get("payload_schedule", "direct")
-diff --git a/flashinfer/experimental/b12x/comm/pcie/_twoshot_preparation.py b/flashinfer/experimental/b12x/comm/pcie/_twoshot_preparation.py
---- a/flashinfer/experimental/b12x/comm/pcie/_twoshot_preparation.py
-+++ b/flashinfer/experimental/b12x/comm/pcie/_twoshot_preparation.py
-@@ -684,7 +684,7 @@
-                 validate_cluster_residency(
-                     launcher,
-                     PAIRWISE_BLOCKS,
--                    PAIRWISE_THREADS,
-+                    int(query.call["threads"]),
-                     PAIRWISE_BLOCKS,
-                     device=runtime.device,
-                 )
 diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
+index 25f374fd..c15c0135 100644
 --- a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
 +++ b/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py
-@@ -19,6 +19,7 @@
+@@ -19,6 +19,7 @@ from b12x.preparation._efficiency import capture_autotune_effort
  
  from ._tuning import (
      PAIRWISE_THREADS,
@@ -47,7 +10,7 @@ diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flas
      PAIRWISE_BLOCKS,
      pairwise_device,
      PcieQuery,
-@@ -147,11 +148,13 @@
+@@ -147,11 +148,13 @@ def _configs(query, device=None):
              continue
          if name in ("dcp_pairwise", "twoshot_pairwise"):
              if pairwise_device(device):
@@ -66,31 +29,16 @@ diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flas
              continue
          if name in (
              "dcp_phased",
-@@ -206,30 +209,51 @@
+@@ -206,6 +209,34 @@ def _configs(query, device=None):
                      )
              continue
          trimmed_wide = _is_trimmed_wide_plain(call)
--        if name in _PAYLOAD_READY_TRANSPORTS:
--            from .pcie_oneshot import _MAX_BLOCKS
--
--            pr_max = (
--                _MAX_BLOCKS
--                if trimmed_wide
--                else _payload_ready_max_blocks(name, payload["setup"])
--            )
--            yield CollectiveConfig(
--                implementation=name, threads=threads, blocks=min(blocks, pr_max)
--            )
--        else:
--            yield CollectiveConfig(implementation=name, threads=threads, blocks=blocks)
--        if (
 +        is_plain_oneshot = (
-             query.world_size in (2, 3, 4, 6, 8, 10)
-             and query.operation == "all_reduce"
-             and call.get("stage_input")
-             and call.get("dtype") in ("float16", "bfloat16")
-             and name in _PLAIN_STAGED_TRANSPORTS
--        ):
++            query.world_size in (2, 3, 4, 6, 8, 10)
++            and query.operation == "all_reduce"
++            and call.get("stage_input")
++            and call.get("dtype") in ("float16", "bfloat16")
++            and name in _PLAIN_STAGED_TRANSPORTS
 +        )
 +        has_twoshot = (
 +            "twoshot" in query.alternatives
@@ -113,19 +61,20 @@ diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flas
 +            elif query.default.implementation == name:
 +                yield query.default
 +            continue
-+        if name in _PAYLOAD_READY_TRANSPORTS:
-+            from .pcie_oneshot import _MAX_BLOCKS
-+
-+            pr_max = (
-+                _MAX_BLOCKS
-+                if trimmed_wide
-+                else _payload_ready_max_blocks(name, payload["setup"])
-+            )
-+            yield CollectiveConfig(
-+                implementation=name, threads=threads, blocks=min(blocks, pr_max)
-+            )
-+        else:
-+            yield CollectiveConfig(implementation=name, threads=threads, blocks=blocks)
+         if name in _PAYLOAD_READY_TRANSPORTS:
+             from .pcie_oneshot import _MAX_BLOCKS
+ 
+@@ -219,17 +250,10 @@ def _configs(query, device=None):
+             )
+         else:
+             yield CollectiveConfig(implementation=name, threads=threads, blocks=blocks)
+-        if (
+-            query.world_size in (2, 3, 4, 6, 8, 10)
+-            and query.operation == "all_reduce"
+-            and call.get("stage_input")
+-            and call.get("dtype") in ("float16", "bfloat16")
+-            and name in _PLAIN_STAGED_TRANSPORTS
+-        ):
 +        if is_plain_oneshot:
              from .pcie_oneshot import (
                  _MAX_BLOCKS,
@@ -134,7 +83,7 @@ diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flas
              )
  
              max_blocks = (
-@@ -245,15 +269,12 @@
+@@ -245,15 +269,12 @@ def _configs(query, device=None):
                  )
              if max_blocks not in base_grids:
                  base_grids = (*base_grids, max_blocks)
@@ -156,7 +105,7 @@ diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flas
                      yield CollectiveConfig(
                          implementation=name, threads=count_threads, blocks=count_blocks
                      )
-@@ -283,23 +304,10 @@
+@@ -283,23 +304,10 @@ def _configs(query, device=None):
                          implementation=name, threads=count_threads, blocks=count_blocks
                      )
          elif name in TWOSHOT_ALTERNATIVES:
@@ -184,3 +133,75 @@ diff --git a/flashinfer/experimental/b12x/comm/pcie/_collective_tuning.py b/flas
                      yield CollectiveConfig(
                          implementation=name, threads=count_threads, blocks=count
                      )
+diff --git a/flashinfer/experimental/b12x/comm/pcie/_tuning.py b/flashinfer/experimental/b12x/comm/pcie/_tuning.py
+index 0b9b2e92..22224673 100644
+--- a/flashinfer/experimental/b12x/comm/pcie/_tuning.py
++++ b/flashinfer/experimental/b12x/comm/pcie/_tuning.py
+@@ -11,6 +11,7 @@ from b12x.preparation import BackendConfig, FrozenMapping, make_fixed_contract
+ 
+ 
+ PAIRWISE_THREADS = 128
++PAIRWISE_THREAD_CHOICES = (128, 256, 512)
+ PAIRWISE_BLOCKS = 8
+ 
+ 
+@@ -146,12 +147,12 @@ def _validate_query(query: PcieQuery, device) -> None:
+     ):
+         if (
+             query.world_size != 4
+-            or query.call["threads"] != PAIRWISE_THREADS
++            or query.call["threads"] not in PAIRWISE_THREAD_CHOICES
+             or query.call["block_limit"] != PAIRWISE_BLOCKS
+             or query.call["transport"] != "push"
+         ):
+             raise ValueError(
+-                "pairwise two-shot requires TP4 push with eight 128-thread CTAs"
++                "pairwise two-shot requires TP4 push with eight 128/256/512-thread CTAs"
+             )
+     if query.surface.endswith(".lse_reduce_scatter"):
+         transport = query.call.get("payload_schedule", "direct")
+diff --git a/flashinfer/experimental/b12x/comm/pcie/_twoshot_preparation.py b/flashinfer/experimental/b12x/comm/pcie/_twoshot_preparation.py
+index cc11d49a..3cadf8f1 100644
+--- a/flashinfer/experimental/b12x/comm/pcie/_twoshot_preparation.py
++++ b/flashinfer/experimental/b12x/comm/pcie/_twoshot_preparation.py
+@@ -684,7 +684,7 @@ def plan(
+                 validate_cluster_residency(
+                     launcher,
+                     PAIRWISE_BLOCKS,
+-                    PAIRWISE_THREADS,
++                    int(query.call["threads"]),
+                     PAIRWISE_BLOCKS,
+                     device=runtime.device,
+                 )
+diff --git a/flashinfer/experimental/b12x/norm/mhc/_split_lagged.py b/flashinfer/experimental/b12x/norm/mhc/_split_lagged.py
+index 8039869c..99a2f37e 100644
+--- a/flashinfer/experimental/b12x/norm/mhc/_split_lagged.py
++++ b/flashinfer/experimental/b12x/norm/mhc/_split_lagged.py
+@@ -437,10 +437,11 @@ def readonly_fn_m8_grid_ctas(
+     stream halves launch/reduction overhead while leaving ample SM headroom.
+     """
+     k_tiles = int(hidden) // 32
++    folded = k_tiles // mhc_ro_m8_k_steps(hidden, k_steps=k_steps)
+     if int(sm_count) < 128 and k_steps is None:
+         budget = max(8, ((int(sm_count) - 8) // 8) * 8)
+-        return min(k_tiles, budget)
+-    return k_tiles // mhc_ro_m8_k_steps(hidden, k_steps=k_steps)
++        return min(folded, budget)
++    return folded
+ 
+ 
+ def readonly_fn_wide_grid_ctas(
+@@ -455,10 +456,11 @@ def readonly_fn_wide_grid_ctas(
+     K-tiles per CTA (default 2 -> 80 CTAs at ``hidden=5120``).
+     """
+     k_tiles = int(hidden) // 32
++    folded = k_tiles // mhc_ro_k_steps(hidden, k_steps=k_steps)
+     if int(sm_count) <= 64 and k_steps is None:
+         budget = max(8, ((int(sm_count) - 4) // 8) * 8)
+-        return min(k_tiles, budget)
+-    return k_tiles // mhc_ro_k_steps(hidden, k_steps=k_steps)
++        return min(folded, budget)
++    return folded
+ 
+ 
+ def readonly_fn_fused_m18_grid_ctas(hidden: int, sm_count: int) -> int:

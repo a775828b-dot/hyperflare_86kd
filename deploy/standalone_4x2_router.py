@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Standalone production streaming OpenAI `/v1/*` router for HyperFlare 4+4 (2xTP4).
+"""Standalone production HTTP/1.1 Keep-Alive streaming OpenAI `/v1/*` router for HyperFlare.
 
-Zero external dependencies (Python 3.10+ stdlib only) and zero dependency on `xtier_86kd`.
-Provides everything needed to expose two local HyperFlare TP4 backends (`:30001` & `:30002`)
-through a single unified OpenAI-compatible `:8000/v1` endpoint:
+Supports both HyperFlare 4+4 (`2xTP4`, e.g. `--ports 30001,30002`) and single-instance TP8
+(`--ports 30000`) behind a single unified `:8000/v1` endpoint.
 
+Zero external dependencies (Python 3.10+ stdlib only) and zero dependency on `xtier_86kd`:
+  - Full HTTP/1.1 Keep-Alive + `TCP_NODELAY` (client & upstream) + per-backend upstream
+    connection pooling + chunked SSE streaming (`Transfer-Encoding: chunked`), avoiding
+    per-request TCP/SSH-tunnel reconnect stalls while remaining backward-compatible with
+    HTTP/1.0 and `Connection: close` clients.
   - Multi-turn prefix-sticky routing (BLAKE2b cumulative hash, skipping shared system/developer
     prefixes and salting `tools` so concurrent agents spread evenly while multi-turn sessions
     stay pinned to their warm continuation-state KV instance).
@@ -14,13 +18,17 @@ through a single unified OpenAI-compatible `:8000/v1` endpoint:
     `LineBufferedModelRewriter` for transparent model-name aliasing.
   - Optional Bearer / `x-api-key` authentication (`--api-key`, `--api-key-file`, or `ROUTER_API_KEY`).
 
-Example:
+Examples:
+    # 4+4 (2xTP4)
     python3 deploy/standalone_4x2_router.py --host 0.0.0.0 --port 8000 --ports 30001,30002
+    # Single-instance TP8
+    python3 deploy/standalone_4x2_router.py --host 0.0.0.0 --port 8000 --ports 30000 --max-inflight 32
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +37,8 @@ import os
 from pathlib import Path
 import socket
 import sys
+import threading
+import time
 from urllib.parse import unquote, urlsplit
 
 _THIS_DIR = str(Path(__file__).resolve().parent)
@@ -38,12 +48,109 @@ if _THIS_DIR not in sys.path:
 import tf500_dual_proxy as dp
 
 MAX_BODY_BYTES = 64 * 1024 * 1024
+DEFAULT_KEEPALIVE_TIMEOUT_S = 65.0
+DEFAULT_UPSTREAM_POOL_MAX_IDLE = 64
+DEFAULT_UPSTREAM_POOL_IDLE_TTL_S = 30.0
+
+
+def _set_tcp_nodelay(sock: socket.socket | None) -> None:
+    if sock is None:
+        return
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+
+
+class _UpstreamConnPool:
+    """Thread-safe per-(host, port) LIFO pool of HTTP/1.1 Keep-Alive connections."""
+
+    def __init__(
+        self,
+        *,
+        max_idle_per_target: int = DEFAULT_UPSTREAM_POOL_MAX_IDLE,
+        idle_ttl_s: float = DEFAULT_UPSTREAM_POOL_IDLE_TTL_S,
+    ) -> None:
+        self._max_idle = max(1, int(max_idle_per_target))
+        self._idle_ttl_s = max(1.0, float(idle_ttl_s))
+        self._lock = threading.Lock()
+        self._pools: dict[tuple[str, int], deque[tuple[http.client.HTTPConnection, float]]] = {}
+
+    def acquire(
+        self, host: str, port: int, *, connect_timeout_s: float
+    ) -> tuple[http.client.HTTPConnection, bool]:
+        key = (host, port)
+        now = time.monotonic()
+        stale: list[http.client.HTTPConnection] = []
+        chosen: http.client.HTTPConnection | None = None
+        with self._lock:
+            q = self._pools.get(key)
+            while q:
+                conn, ts = q.pop()  # LIFO: freshest warm socket first
+                if conn.sock is not None and (now - ts) < self._idle_ttl_s:
+                    chosen = conn
+                    break
+                stale.append(conn)
+        for c in stale:
+            try:
+                c.close()
+            except OSError:
+                pass
+        if chosen is not None:
+            return chosen, True
+
+        conn = http.client.HTTPConnection(host, port, timeout=connect_timeout_s)
+        conn.connect()
+        _set_tcp_nodelay(conn.sock)
+        return conn, False
+
+    def release(
+        self, host: str, port: int, conn: http.client.HTTPConnection, *, reusable: bool
+    ) -> None:
+        if not reusable or conn.sock is None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            return
+        key = (host, port)
+        evicted: http.client.HTTPConnection | None = None
+        with self._lock:
+            q = self._pools.setdefault(key, deque())
+            if len(q) >= self._max_idle:
+                evicted, _ = q.popleft()
+            q.append((conn, time.monotonic()))
+        if evicted is not None:
+            try:
+                evicted.close()
+            except OSError:
+                pass
+
+    def close_all(self) -> None:
+        conns: list[http.client.HTTPConnection] = []
+        with self._lock:
+            for q in self._pools.values():
+                while q:
+                    c, _ = q.popleft()
+                    conns.append(c)
+            self._pools.clear()
+        for c in conns:
+            try:
+                c.close()
+            except OSError:
+                pass
 
 
 class StreamingRouterHTTPServer(ThreadingHTTPServer):
     request_queue_size = 256
     daemon_threads = True
     allow_reuse_address = True
+
+    def server_close(self) -> None:
+        pool = getattr(self.RequestHandlerClass, "_upstream_pool", None)
+        if pool is not None:
+            pool.close_all()
+        super().server_close()
 
 
 def make_streaming_router_handler(
@@ -53,38 +160,50 @@ def make_streaming_router_handler(
     api_key: str | None = None,
     upstream_timeout_s: float = 1800.0,
     connect_timeout_s: float = 15.0,
+    keepalive_timeout_s: float = DEFAULT_KEEPALIVE_TIMEOUT_S,
 ):
-    """Build an HTTP handler supporting full SSE streaming + JSON passthrough across 2xTP4."""
+    """Build an HTTP/1.1 Keep-Alive handler supporting full SSE streaming + JSON passthrough."""
+
+    upstream_pool = _UpstreamConnPool()
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "HyperFlare4x2Router/1.1"
+        server_version = "HyperFlareRouter/1.1"
         protocol_version = "HTTP/1.1"
-        disable_nagle_algorithm = True
-        timeout = 60.0
+        timeout = keepalive_timeout_s
+        _upstream_pool = upstream_pool
+
+        def setup(self) -> None:
+            super().setup()
+            _set_tcp_nodelay(self.connection)
 
         def log_message(self, *_args):
             pass
 
-        def _write_chunked(self, data: bytes, *, flush: bool = False) -> None:
-            if not data:
-                return
-            self.wfile.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
-            if flush:
-                self.wfile.flush()
+        def _client_wants_keep_alive(self) -> bool:
+            conn_hdr = (self.headers.get("Connection") or "").lower()
+            tokens = {t.strip() for t in conn_hdr.split(",") if t.strip()}
+            if "close" in tokens:
+                return False
+            if self.request_version >= "HTTP/1.1":
+                return True
+            return "keep-alive" in tokens
 
-        def _send_json(self, code: int, obj: dict, *, close: bool = False) -> None:
-            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            if close:
+        def _write_connection_headers(self, keep_alive: bool) -> None:
+            if keep_alive:
+                self.close_connection = False
+                self.send_header("Connection", "keep-alive")
+                self.send_header("Keep-Alive", f"timeout={int(keepalive_timeout_s)}")
+            else:
                 self.close_connection = True
+                self.send_header("Connection", "close")
+
+        def _send_json(self, code: int, obj: dict, *, keep_alive: bool = False) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
-            if self.close_connection:
-                self.send_header("Connection", "close")
-            else:
-                self.send_header("Connection", "keep-alive")
-                self.send_header("Keep-Alive", "timeout=60")
+            self._write_connection_headers(keep_alive)
             self.end_headers()
             self.wfile.write(raw)
             self.wfile.flush()
@@ -139,6 +258,7 @@ def make_streaming_router_handler(
 
         def _handle(self) -> None:
             headers_sent = False
+            want_keep_alive = self._client_wants_keep_alive()
             parsed = urlsplit(self.path)
             decoded = unquote(unquote(parsed.path))
             target = probe.detect()
@@ -155,33 +275,36 @@ def make_streaming_router_handler(
                         "backend_label": target["label"],
                         "router": router.stats(target["ports"]),
                     },
+                    keep_alive=want_keep_alive,
                 )
 
+            # Errors before draining the request body MUST close the connection so unread bytes
+            # cannot corrupt subsequent requests on a persistent socket.
             if not decoded.startswith("/v1/") or any(part in (".", "..") for part in decoded.split("/")) or "\\" in decoded:
-                return self._send_json(404, {"error": "only /v1/ paths allowed"}, close=True)
+                return self._send_json(404, {"error": "only /v1/ paths allowed"}, keep_alive=False)
 
             if not self._check_auth():
-                return self._send_json(401, {"error": "invalid or missing API key"}, close=True)
+                return self._send_json(401, {"error": "invalid or missing API key"}, keep_alive=False)
 
             raw_length = self.headers.get("Content-Length")
             try:
                 length = int(raw_length) if raw_length is not None else 0
             except ValueError:
-                return self._send_json(400, {"error": "invalid Content-Length"}, close=True)
+                return self._send_json(400, {"error": "invalid Content-Length"}, keep_alive=False)
             if length < 0 or length > MAX_BODY_BYTES:
-                return self._send_json(413, {"error": "request body too large"}, close=True)
+                return self._send_json(413, {"error": "request body too large"}, keep_alive=False)
 
             if raw_length is None and "chunked" in self.headers.get("Transfer-Encoding", "").lower():
                 # Without this a chunked upload was forwarded as an empty body and routed keyless.
                 body, chunk_status = self._read_chunked_body()
                 if body is None:
                     err_msg = "request body too large" if chunk_status == 413 else "invalid chunked body"
-                    return self._send_json(chunk_status, {"error": err_msg}, close=True)
+                    return self._send_json(chunk_status, {"error": err_msg}, keep_alive=False)
                 body = body or None
             else:
                 body = self.rfile.read(length) if length > 0 else None
-                if body is not None and len(body) != length:
-                    return self._send_json(400, {"error": "truncated request body"}, close=True)
+                if length > 0 and (body is None or len(body) != length):
+                    return self._send_json(400, {"error": "incomplete request body"}, keep_alive=False)
             payload = None
             if body:
                 try:
@@ -195,7 +318,7 @@ def make_streaming_router_handler(
                 probe.invalidate()
                 target = probe.detect()
             if not target["online"]:
-                return self._send_json(502, {"error": "inference backend unavailable"})
+                return self._send_json(502, {"error": "inference backend unavailable"}, keep_alive=want_keep_alive)
 
             for attempt in range(2):
                 lease = router.acquire(
@@ -206,7 +329,7 @@ def make_streaming_router_handler(
                     headers=self.headers,
                 )
                 if lease.port is None:
-                    return self._send_json(502, {"error": "no healthy hyperflare backend"})
+                    return self._send_json(502, {"error": "no healthy hyperflare backend"}, keep_alive=want_keep_alive)
                 dest_port = lease.port
                 out_body, client_model = dp.rewrite_model_alias(
                     body, payload, target.get("upstream_model", "")
@@ -219,39 +342,52 @@ def make_streaming_router_handler(
                 }
                 fwd_headers["Host"] = f"{target['host']}:{dest_port}"
                 fwd_headers["Accept-Encoding"] = "identity"
+                fwd_headers["Connection"] = "keep-alive"
                 if out_body is not None:
                     fwd_headers["Content-Length"] = str(len(out_body))
 
-                conn = http.client.HTTPConnection(target["host"], dest_port, timeout=connect_timeout_s)
+                req_path = parsed.path + ("?" + parsed.query if parsed.query else "")
                 status_code = 502
                 captured_resp_id: str | None = None
-                try:
-                    conn.connect()
-                except OSError:
-                    conn.close()
+                conn: http.client.HTTPConnection | None = None
+                resp: http.client.HTTPResponse | None = None
+                upstream_reusable = False
+
+                # Acquire (or transparently refresh a stale pooled socket) and read upstream headers.
+                connect_failed = False
+                for conn_try in range(2):
+                    try:
+                        conn, reused = upstream_pool.acquire(
+                            target["host"], dest_port, connect_timeout_s=connect_timeout_s
+                        )
+                    except OSError:
+                        connect_failed = True
+                        break
+                    try:
+                        if conn.sock is not None:
+                            conn.sock.settimeout(upstream_timeout_s)
+                        conn.request(self.command, req_path, body=out_body, headers=fwd_headers)
+                        resp = conn.getresponse()
+                        break
+                    except (OSError, http.client.HTTPException):
+                        upstream_pool.release(target["host"], dest_port, conn, reusable=False)
+                        conn = None
+                        if reused and conn_try == 0:
+                            # Idle pooled socket was closed by backend; retry once on a fresh socket.
+                            continue
+                        connect_failed = True
+                        break
+
+                if connect_failed or conn is None or resp is None:
                     router.release(lease, ok=False)
                     if attempt == 0:
                         probe.invalidate()
                         target = probe.detect()
                         if target["online"]:
                             continue
-                    return self._send_json(502, {"error": "upstream connect failed"})
+                    return self._send_json(502, {"error": "upstream connect failed"}, keep_alive=want_keep_alive)
 
                 try:
-                    if conn.sock is not None:
-                        conn.sock.settimeout(upstream_timeout_s)
-                        try:
-                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        except OSError:
-                            pass
-                    if getattr(self, "connection", None) is not None:
-                        try:
-                            self.connection.settimeout(upstream_timeout_s)
-                        except OSError:
-                            pass
-                    req_path = parsed.path + ("?" + parsed.query if parsed.query else "")
-                    conn.request(self.command, req_path, body=out_body, headers=fwd_headers)
-                    resp = conn.getresponse()
                     status_code = resp.status
                     content_type = resp.getheader("Content-Type") or ""
                     is_sse = "text/event-stream" in content_type.lower()
@@ -263,9 +399,24 @@ def make_streaming_router_handler(
                     )
                     buffered_models = self.command == "GET" and decoded == "/v1/models" and status_code == 200
                     buffered_json = bool(rewriter and rewriter.active and not is_sse)
+                    no_body_status = status_code in (204, 304)
 
-                    if buffered_models or buffered_json:
+                    if no_body_status:
+                        resp.read()
+                        upstream_reusable = not resp.will_close
+                        self.send_response(resp.status, resp.reason)
+                        for k, v in resp.getheaders():
+                            if k.lower() not in dp.HOP_HEADERS:
+                                self.send_header(k, v)
+                        self.send_header("X-HF-Backend-Port", str(dest_port))
+                        self.send_header("X-HF-Route", lease.reason)
+                        self._write_connection_headers(want_keep_alive)
+                        self.end_headers()
+                        headers_sent = True
+                        self.wfile.flush()
+                    elif buffered_models or buffered_json:
                         raw_resp = resp.read()
+                        upstream_reusable = not resp.will_close
                         if is_responses and 200 <= status_code < 300:
                             captured_resp_id = dp.extract_response_id(raw_resp)
                         if buffered_models:
@@ -281,104 +432,104 @@ def make_streaming_router_handler(
                         self.send_header("Content-Length", str(len(raw_resp)))
                         self.send_header("X-HF-Backend-Port", str(dest_port))
                         self.send_header("X-HF-Route", lease.reason)
-                        if self.close_connection:
-                            self.send_header("Connection", "close")
-                        else:
-                            self.send_header("Connection", "keep-alive")
-                            self.send_header("Keep-Alive", "timeout=60")
+                        self._write_connection_headers(want_keep_alive)
                         self.end_headers()
                         headers_sent = True
                         self.wfile.write(raw_resp)
                         self.wfile.flush()
                     else:
-                        no_body = (
-                            self.command == "HEAD"
-                            or status_code in (204, 304)
-                            or 100 <= status_code < 200
-                        )
-                        use_chunked = (
-                            not no_body
-                            and self.request_version >= "HTTP/1.1"
-                            and not self.close_connection
-                        )
-                        if not no_body and not use_chunked:
-                            self.close_connection = True
+                        upstream_cl_raw = resp.getheader("Content-Length")
+                        known_cl: int | None = None
+                        if (
+                            not is_sse
+                            and rewriter is None
+                            and upstream_cl_raw is not None
+                            and upstream_cl_raw.strip().isdigit()
+                        ):
+                            known_cl = int(upstream_cl_raw.strip())
+
+                        # RFC 9112: HTTP/1.0 clients cannot parse Transfer-Encoding: chunked, so
+                        # unknown-length streams on HTTP/1.0 must terminate via Connection: close.
+                        resp_keep_alive = want_keep_alive
+                        use_chunked = False
+                        if known_cl is None:
+                            if resp_keep_alive and self.request_version >= "HTTP/1.1":
+                                use_chunked = True
+                            else:
+                                resp_keep_alive = False
+
                         self.send_response(resp.status, resp.reason)
                         for k, v in resp.getheaders():
                             if k.lower() not in dp.HOP_HEADERS:
                                 self.send_header(k, v)
-                        self.send_header("X-HF-Backend-Port", str(dest_port))
-                        self.send_header("X-HF-Route", lease.reason)
                         if use_chunked:
                             self.send_header("Transfer-Encoding", "chunked")
-                            self.send_header("Connection", "keep-alive")
-                            self.send_header("Keep-Alive", "timeout=60")
-                        elif no_body and not self.close_connection:
-                            self.send_header("Content-Length", "0")
-                            self.send_header("Connection", "keep-alive")
-                            self.send_header("Keep-Alive", "timeout=60")
-                        else:
-                            self.send_header("Connection", "close")
+                        elif known_cl is not None:
+                            self.send_header("Content-Length", str(known_cl))
+                        self.send_header("X-HF-Backend-Port", str(dest_port))
+                        self.send_header("X-HF-Route", lease.reason)
+                        self._write_connection_headers(resp_keep_alive)
                         self.end_headers()
                         headers_sent = True
-                        if not no_body:
-                            resp_id_buf = b""
-                            while True:
-                                chunk = resp.read1(65536)
-                                if not chunk:
-                                    break
-                                if is_responses and captured_resp_id is None and 200 <= status_code < 300:
-                                    if len(resp_id_buf) < 65536:
-                                        resp_id_buf += chunk
-                                        captured_resp_id = dp.extract_response_id(resp_id_buf)
-                                out_chunk = rewriter.feed(chunk) if rewriter is not None else chunk
-                                if out_chunk:
-                                    if use_chunked:
-                                        self._write_chunked(out_chunk, flush=is_sse)
-                                    else:
-                                        self.wfile.write(out_chunk)
-                                        if is_sse:
-                                            self.wfile.flush()
-                            if rewriter is not None:
-                                tail = rewriter.flush()
-                                if tail:
-                                    if use_chunked:
-                                        self._write_chunked(tail, flush=is_sse)
-                                    else:
-                                        self.wfile.write(tail)
-                                        if is_sse:
-                                            self.wfile.flush()
+
+                        def _emit(data: bytes) -> None:
                             if use_chunked:
-                                self.wfile.write(b"0\r\n\r\n")
+                                self.wfile.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+                            else:
+                                self.wfile.write(data)
+                            if is_sse:
                                 self.wfile.flush()
+
+                        resp_id_buf = b""
+                        bytes_written = 0
+                        while True:
+                            chunk = resp.read1(65536)
+                            if not chunk:
+                                break
+                            if is_responses and captured_resp_id is None and 200 <= status_code < 300:
+                                if len(resp_id_buf) < 65536:
+                                    resp_id_buf += chunk
+                                    captured_resp_id = dp.extract_response_id(resp_id_buf)
+                            out_chunk = rewriter.feed(chunk) if rewriter is not None else chunk
+                            if out_chunk:
+                                _emit(out_chunk)
+                                bytes_written += len(out_chunk)
+                        if rewriter is not None:
+                            tail = rewriter.flush()
+                            if tail:
+                                _emit(tail)
+                                bytes_written += len(tail)
+                        if use_chunked:
+                            self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                        if known_cl is not None and bytes_written != known_cl:
+                            self.close_connection = True
+                        upstream_reusable = not resp.will_close
                     return
                 except (OSError, http.client.HTTPException):
-                    if headers_sent:
-                        self.close_connection = True
-                    else:
+                    upstream_reusable = False
+                    self.close_connection = True
+                    if not headers_sent:
                         try:
-                            self._send_json(502, {"error": "upstream request failed"})
+                            self._send_json(502, {"error": "upstream request failed"}, keep_alive=False)
                         except OSError:
                             pass
                     return
                 finally:
-                    if getattr(self, "connection", None) is not None:
-                        try:
-                            self.connection.settimeout(self.timeout)
-                        except OSError:
-                            pass
                     router.release(
                         lease,
                         ok=(200 <= status_code < 300),
                         response_id=captured_resp_id,
                     )
-                    conn.close()
+                    upstream_pool.release(target["host"], dest_port, conn, reusable=upstream_reusable)
 
     return Handler
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Standalone streaming router for HyperFlare 4+4 (2xTP4)")
+    ap = argparse.ArgumentParser(
+        description="Standalone HTTP/1.1 Keep-Alive streaming router for HyperFlare (4+4 or single-instance TP8)"
+    )
     ap.add_argument("--host", default=os.environ.get("ROUTER_HOST", "0.0.0.0"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("ROUTER_PORT", "8000")))
     ap.add_argument("--backend-host", default=os.environ.get("BACKEND_HOST", "127.0.0.1"))
@@ -392,6 +543,8 @@ def main() -> int:
                     help="consecutive /v1/models timeouts before a live backend is dropped")
     ap.add_argument("--miss-policy", choices=("least_loaded", "hash"), default=None,
                     help="placement of new sessions (default: env TF500_PROXY_STICKY_MISS_POLICY or least_loaded)")
+    ap.add_argument("--keepalive-timeout-s", type=float, default=DEFAULT_KEEPALIVE_TIMEOUT_S,
+                    help="client HTTP/1.1 Keep-Alive idle timeout in seconds (default: 65)")
     args = ap.parse_args()
 
     ports = tuple(int(x.strip()) for x in args.ports.split(",") if x.strip())
@@ -419,11 +572,18 @@ def main() -> int:
 
     server = StreamingRouterHTTPServer(
         (args.host, args.port),
-        make_streaming_router_handler(probe, router, api_key=api_key),
+        make_streaming_router_handler(
+            probe,
+            router,
+            api_key=api_key,
+            keepalive_timeout_s=args.keepalive_timeout_s,
+        ),
     )
+    mode_tag = "TP8" if len(ports) == 1 else f"4+4 ({len(ports)}x)"
     print(
-        f"HyperFlare 4+4 standalone router listening on http://{args.host}:{args.port}/v1 "
-        f"-> backends={list(ports)} max_inflight={args.max_inflight} max_skew={args.max_skew} "
+        f"HyperFlare {mode_tag} standalone router (HTTP/1.1 Keep-Alive + TCP_NODELAY) listening on "
+        f"http://{args.host}:{args.port}/v1 -> backends={list(ports)} "
+        f"max_inflight={args.max_inflight} max_skew={args.max_skew} "
         f"auth={'enabled' if api_key else 'disabled'}",
         flush=True,
     )

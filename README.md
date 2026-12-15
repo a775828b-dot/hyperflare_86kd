@@ -1,31 +1,60 @@
 # hyperflare_86kd
 
-面向 `tf500`（**8 × NVIDIA RTX PRO 6000D 84GB / SM120、双路 Xeon 6737P、1 TiB DDR5、无 NVSwitch / 无 PCIe Switch**）的 **DeepSeek-V4.1-Flash-1017** HyperFlare **4+4 极速模式（32 并发、保留 Vision + DSpark 7-draft、NUMA 本地内存 KV 卸载）** 独立工程仓。
+面向 **8 卡 Blackwell（SM120）服务器** 的 **DeepSeek-V4.1-Flash（`1017` / `1214`）** HyperFlare 独立工程仓，原生支持两种互补架构且**互不干扰**：
 
-本仓库采用**外部独立 Recipe + 最小化上游 SM120 PCIe 补丁 + 独立路由与部署脚本**架构：既可独立部署在任意 8 卡 Blackwell（SM120）Intel / AMD 服务器上，也可与现有 `:8100` 启动台上的 `ds41-86kd`（`TP8 + DP8`，64 并发 / `108.29M` 纯显存 KV）**并存、一键互切**。
-
----
-
-## 一、双启动卡片定位（`:8100` 启动台并存）
-
-| 维度 | 原卡片：`ds41-86kd`（保留不动） | 新卡片：`ds41-hf-4x2`（极速模式） |
-|---|---|---|
-| **框架与并行** | SGLang + XTier Wave 4（单实例 `TP8 + DP8`） | NVIDIA HyperFlare Rust `Helios`（**`2 × TP4` 双实例**：NUMA 0 `GPU 0–3` + NUMA 1 `GPU 4–7`） |
-| **并发与视觉** | 64 并发 | **32 并发**（每实例 `C=16`），**保留 Vision**（每实例 4 路、整机 8 路图像） + **DSpark 7-draft** |
-| **跨双路 UPI 通信** | 有（靠 `S1a` FP8 打包缓解） | **0 次**（两实例物理隔离在各自 CPU Socket 内） |
-| **插会话卡顿** | 全机 8 卡锁步，插块停顿 `~180–200 ms+` | **V3 实测 0 次 >250ms 卡顿**：集群 ITL Max **`12.69 ms`**，同实例混跑 64K 冷 P ITL Max **`147.91 ms`**（较 V2 降 `12.7%`） |
-| **冷 Prefill / 真实 `dsh` E2E** | 单流冷 P `10–12K`（64c 峰 `38.3K`）；C=1 Decode `216–255 tok/s` | **V3 实测**：8K–1M 冷 P 单流 **`24.6K–33.0K`** / 整机峰 **`68.1K tok/s`**（48/48 格全胜 V2 均 **`+22.9%`**、超 W4 **`1.78×`**）；真实 `dsh` 单路闭环 **`560.6 tok/s`**（`+20.6%`）、`C=16` 墙钟 **`1,225.0`**（反超 W4）、`C=32` 墙钟 **`1,492.5`**（较 V2 **`+18.9%`**，TTFT 降 **`35.5%–51.7%`**） |
-| **GPU 主 KV 池（FP4）** | **`108.29M`** 纯显存（可跑 `1M × 64`） | **V3 扩容至 `21.93M` tokens（`+13.57%` vs V2）**：双实例各 **`10,966,272` tokens / `36.6 GiB` / `2,594` 快照槽（`2.84×`）** |
-| **内存 KV 卸载** | 无 | **NUMA 本地 `MemoryStore`（`200 GiB × 2 = 400 GiB` + CPU `ZKV1` 4.95× 无损压缩，等效 `~490M+` tok，0 显存/SM 抢占），实测刷入 `13.84M` 逐出后 DRAM 恢复 `3.96s → 0.322s`（`12.29×` 加速、`Swap Δ=0`）** |
-| **适用场景** | 64 并发超长文（`512K–1M` 同时在飞） | 1–32 并发极致低延迟、高体感流畅度、长多轮 Coding Agent（`dsh` / `dsh web`）/ 视觉理解 |
-
-> **最新 V3 深度优化、KV 扩容与全景对比报告**见 [`bench/reports/03-tf500-hyperflare-4x2-v3-深度优化与对比报告.md`](bench/reports/03-tf500-hyperflare-4x2-v3-深度优化与对比报告.md)；48/48 全量同口径矩阵明细见 [`bench/reports/02-tf500-hyperflare-4x2-同口径长上下文测速矩阵.md`](bench/reports/02-tf500-hyperflare-4x2-同口径长上下文测速矩阵.md)；V2 初代开发日志见 [`bench/reports/01-tf500-hyperflare-4x2-验证与调优报告.md`](bench/reports/01-tf500-hyperflare-4x2-验证与调优报告.md)。
+1. **4+4 极速模式（`2 × TP4` 双实例，原 `tf500` 8 × RTX PRO 6000D 84GB / RTX PRO 6000 96GB）**：物理隔离双 Socket（0 跨 UPI 通信）、32 并发、保留 Vision + DSpark 7-draft、NUMA 本地内存 `ZKV1` 卸载，与 `:8100` 启动台 `ds41-86kd` 一键互切。
+2. **🆕 单实例 TP8 模式（现已正式支持 `8 × NVIDIA RTX PRO 5000 72GB` 及 6000D / 6000）**：通过自研 `288 → 320` 零填充重排（`n64_repack` + Online CSF）与 **110-SM RTX PRO 5000 `b12x` 核级修复**，在 72GB 显存上解锁原生 `--row-shard-attention`、`--prefill-chunk-size 16384`、`--image-concurrency 8`、`--packed-prefill` 与 **`27.25M` 单池完全统一纯显存 FP4 KV**（还支持按需开启 `--kv-cache-extend 48M` 两级 CUDA VMM）+ **`560 GiB` CPU `ZKV1`（`9.94×` 无损压缩）DRAM 卸载** + 升级版 **`:8000` HTTP/1.1 Keep-Alive + `TCP_NODELAY` 统一网关**。
 
 ---
 
-## 二、实测测速表与可视化看板
+## 一、双架构定位与 `RTX PRO 6000D (4+4 V3)` vs `RTX PRO 5000 (TP8)` 正面对比
 
-### 1. 长上下文全矩阵测速（`8K → 1M × 1 → 32` 并发，HyperFlare 4+4 **V3**，**全 48/48 格通关**，单位 `tok/s`）
+| 维度 | `ds41-86kd`（SGLang Wave 4） | **`ds41-hf-4x2`（4+4 V3 · `8×RTX PRO 6000D 84GB`）** | **🆕 `ds41-hf-tp8`（单实例 TP8 · `8×RTX PRO 5000 72GB`）** |
+|---|---|---|---|
+| **框架与并行** | SGLang + XTier（`TP8 + DP8`） | HyperFlare Rust `Helios`（**`2 × TP4`**，NUMA 0/1 隔离） | HyperFlare Rust `Helios`（**单实例 `TP8`**，288→320 + CSF） |
+| **并发与视觉** | 64 并发 | 32 并发（2×16），Vision `4×2` + DSpark 7-draft | **32 并发（统一单池），Vision `8` 路并发（`59.9 ms`）+ DSpark 7-draft** |
+| **GPU 纯显存 FP4 KV 池** | `108.29M`（FP8/混合） | `21.93M`（分 2×`10.97M` 池，`5,188` 快照槽） | **`27.25M`（单池完全统一，`+24.3%`，`6,445` 快照槽；可选 VMM 扩至 `48.00M`）** |
+| **DRAM 无损 KV 卸载** | 无 | `400 GiB` · CPU `ZKV1` `4.95×`（128K 恢复 `322.3 ms` / `12.3×`） | **`560 GiB` · CPU `ZKV1` `9.94×`（`11.0 GB/s`，128K 恢复 `68.7 ms` / `24.27×`，`Swap Δ=0`）** |
+| **8 卡冷 Prefill 峰值** | `38,289 tok/s` | `68,056 tok/s`（`64K×16`） | **`78,809 tok/s`（`128K×32`，46/48 格胜出，均 `+39.1%`）** |
+| **单流 1M 冷 Prefill** | `98.2 s`（`10,627 tok/s`） | `42.45 s`（`24,579 tok/s`） | **`15.17 s`（`68,796 tok/s`，比 6000D 4+4 快 `2.80×`）** |
+| **单流 Decode (`C=1`)** | `216–255 tok/s` | `323–430 tok/s`（`b1/w8` `9.83 ms`） | **`531–744.5 tok/s`（`512K×1` `TPOT 1.34 ms`，`b1/w8` `6.44 ms`，均 `+66.9%`）** |
+| **满并发 Decode (`C=32`)** | `3,226` / `3,065` | **`3,250–3,383`（重叠峰 `3,666`）** | **`3,168`（重叠峰 `3,487`，`64K×32 D单=118.0` 反超）** |
+| **防卡顿 64K 冷注入** | `~180–200 ms+` | 集群 `12.69 ms` / 同实例 `147.91 ms`（`0` >250ms） | 同实例 `p99 = 8.18 ms` / `max = 220.72 ms`（**`0` >250ms**） |
+| **整机功耗 / 48 格耗时** | — | `3,177.1 W` / `47 分钟` | **`2,800.5 W`（低 `376.6 W`）/ `36 分 26 秒`** |
+| **适用场景** | 64 并发超长文 | 双路 84GB/96GB 满并发均衡吞吐（`C=16–32`） | **72GB RTX PRO 5000（及 6000D/6000）极致单流/长文 Prefill、无粘滞分裂大统一 KV** |
+
+![8x RTX PRO 5000 72GB (TP8) vs 8x RTX PRO 6000D 84GB (4+4 V3) 正面对比](bench/reports/rtx6000d-4x2-vs-rtx5000-tp8-comparison.png)
+
+> **报告索引**：
+> - **🆕 RTX PRO 5000 72GB 单实例 TP8 48 格全量测速与深度调优报告**：[`bench/reports/04-rtx5000-hyperflare-tp8-48格长上下文测速与调优报告.md`](bench/reports/04-rtx5000-hyperflare-tp8-48格长上下文测速与调优报告.md)
+> - **RTX PRO 6000D 84GB 4+4 V3 深度优化、KV 扩容与对比报告**：[`bench/reports/03-tf500-hyperflare-4x2-v3-深度优化与对比报告.md`](bench/reports/03-tf500-hyperflare-4x2-v3-深度优化与对比报告.md)
+> - **RTX PRO 6000D 4+4 V3 48/48 全量同口径矩阵明细**：[`bench/reports/02-tf500-hyperflare-4x2-同口径长上下文测速矩阵.md`](bench/reports/02-tf500-hyperflare-4x2-同口径长上下文测速矩阵.md)
+> - **V2 初代开发日志**：[`bench/reports/01-tf500-hyperflare-4x2-验证与调优报告.md`](bench/reports/01-tf500-hyperflare-4x2-验证与调优报告.md)
+
+---
+
+## 二、实测 48 格测速表与可视化看板
+
+### 1. 🆕 `8 × NVIDIA RTX PRO 5000 72GB` 单实例 TP8 长上下文全矩阵（`8K → 1M × 1 → 32`，**全 48/48 格通关**，单位 `tok/s`）
+
+每格两行：`P 总 / 单`（8 卡冷 Prefill 总吞吐 / 每流均值，0 缓存）与 `D 总 / 单`（同步并发 Decode 窗口总吞吐 / 每流中位，100.0% 命中）。完整分析与五维门禁见 [`04-rtx5000-hyperflare-tp8-48格长上下文测速与调优报告.md`](bench/reports/04-rtx5000-hyperflare-tp8-48格长上下文测速与调优报告.md)，原始数据见 [`matrix-tp8-rtx5000-48of48.json`](bench/reports/matrix-tp8-rtx5000-48of48.json)。
+
+| 上&#8288;下&#8288;文 | 1&nbsp;并&#8288;发 | 2&nbsp;并&#8288;发 | 4&nbsp;并&#8288;发 | 8&nbsp;并&#8288;发 | 16&nbsp;并&#8288;发 | 32&nbsp;并&#8288;发 |
+|:---|:---|:---|:---|:---|:---|:---|
+| <b>8K</b> | P&nbsp;总&#8288;<b>59,679</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;59,679<br>D&nbsp;总&#8288;<b>598</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;598.0 | P&nbsp;总&#8288;<b>61,494</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;30,747<br>D&nbsp;总&#8288;<b>974</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;519.8 | P&nbsp;总&#8288;<b>62,190</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;15,548<br>D&nbsp;总&#8288;<b>1,223</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;370.6 | P&nbsp;总&#8288;<b>63,338</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;7,917<br>D&nbsp;总&#8288;<b>1,804</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;257.3 | P&nbsp;总&#8288;<b>60,095</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;3,756<br>D&nbsp;总&#8288;<b>2,336</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;156.2 | P&nbsp;总&#8288;<b>63,315</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;1,979<br>D&nbsp;总&#8288;<b>3,168</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;113.5 |
+| <b>16K</b> | P&nbsp;总&#8288;<b>73,527</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;73,527<br>D&nbsp;总&#8288;<b>531</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;530.5 | P&nbsp;总&#8288;<b>75,140</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;37,570<br>D&nbsp;总&#8288;<b>946</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;489.0 | P&nbsp;总&#8288;<b>75,786</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;18,946<br>D&nbsp;总&#8288;<b>1,211</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;337.5 | P&nbsp;总&#8288;<b>76,090</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;9,511<br>D&nbsp;总&#8288;<b>1,683</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;246.6 | P&nbsp;总&#8288;<b>74,503</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;4,656<br>D&nbsp;总&#8288;<b>2,484</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;168.2 | P&nbsp;总&#8288;<b>75,886</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;2,371<br>D&nbsp;总&#8288;<b>3,123</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;110.1 |
+| <b>32K</b> | P&nbsp;总&#8288;<b>76,816</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;76,816<br>D&nbsp;总&#8288;<b>588</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;587.5 | P&nbsp;总&#8288;<b>78,159</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;39,079<br>D&nbsp;总&#8288;<b>924</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;464.2 | P&nbsp;总&#8288;<b>78,150</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;19,538<br>D&nbsp;总&#8288;<b>1,211</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;324.2 | P&nbsp;总&#8288;<b>77,006</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;9,626<br>D&nbsp;总&#8288;<b>1,626</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;236.5 | P&nbsp;总&#8288;<b>78,199</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;4,888<br>D&nbsp;总&#8288;<b>2,302</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;158.7 | P&nbsp;总&#8288;<b>77,316</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;2,416<br>D&nbsp;总&#8288;<b>2,936</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;101.4 |
+| <b>64K</b> | P&nbsp;总&#8288;<b>76,139</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;76,139<br>D&nbsp;总&#8288;<b>623</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;622.3 | P&nbsp;总&#8288;<b>75,268</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;37,634<br>D&nbsp;总&#8288;<b>983</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;501.0 | P&nbsp;总&#8288;<b>74,536</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;18,634<br>D&nbsp;总&#8288;<b>1,325</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;354.4 | P&nbsp;总&#8288;<b>57,750</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;7,219<br>D&nbsp;总&#8288;<b>1,696</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;253.0 | P&nbsp;总&#8288;<b>77,919</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;4,870<br>D&nbsp;总&#8288;<b>2,318</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;162.6 | P&nbsp;总&#8288;<b>78,174</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;2,443<br>D&nbsp;总&#8288;<b>3,007</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;118.0 |
+| <b>128K</b> | P&nbsp;总&#8288;<b>77,439</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;77,439<br>D&nbsp;总&#8288;<b>568</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;567.1 | P&nbsp;总&#8288;<b>77,992</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;38,996<br>D&nbsp;总&#8288;<b>862</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;487.4 | P&nbsp;总&#8288;<b>77,912</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;19,478<br>D&nbsp;总&#8288;<b>1,246</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;332.2 | P&nbsp;总&#8288;<b>77,760</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;9,720<br>D&nbsp;总&#8288;<b>1,677</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;233.8 | P&nbsp;总&#8288;<b>78,731</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;4,921<br>D&nbsp;总&#8288;<b>2,180</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;163.8 | P&nbsp;总&#8288;<b>78,809</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;2,463<br>D&nbsp;总&#8288;<b>2,992</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;102.9 |
+| <b>256K</b> | P&nbsp;总&#8288;<b>76,755</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;76,755<br>D&nbsp;总&#8288;<b>667</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;666.5 | P&nbsp;总&#8288;<b>77,375</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;38,688<br>D&nbsp;总&#8288;<b>903</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;532.8 | P&nbsp;总&#8288;<b>77,530</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;19,383<br>D&nbsp;总&#8288;<b>1,176</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;396.4 | P&nbsp;总&#8288;<b>77,548</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;9,694<br>D&nbsp;总&#8288;<b>1,696</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;242.3 | P&nbsp;总&#8288;<b>77,568</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;4,848<br>D&nbsp;总&#8288;<b>2,181</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;158.6 | P&nbsp;总&#8288;<b>77,925</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;2,435<br>D&nbsp;总&#8288;<b>2,825</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;103.8 |
+| <b>512K</b> | P&nbsp;总&#8288;<b>74,361</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;74,361<br>D&nbsp;总&#8288;<b>744</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;744.0 | P&nbsp;总&#8288;<b>74,715</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;37,357<br>D&nbsp;总&#8288;<b>671</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;370.2 | P&nbsp;总&#8288;<b>74,600</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;18,650<br>D&nbsp;总&#8288;<b>974</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;298.3 | P&nbsp;总&#8288;<b>74,817</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;9,352<br>D&nbsp;总&#8288;<b>1,451</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;235.6 | P&nbsp;总&#8288;<b>75,049</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;4,691<br>D&nbsp;总&#8288;<b>1,921</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;158.1 | P&nbsp;总&#8288;<b>75,025</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;2,344<br>D&nbsp;总&#8288;<b>2,530</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;92.1 |
+| <b>1M</b> | P&nbsp;总&#8288;<b>68,796</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;68,796<br>D&nbsp;总&#8288;<b>597</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;596.6 | P&nbsp;总&#8288;<b>68,926</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;34,463<br>D&nbsp;总&#8288;<b>542</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;383.7 | P&nbsp;总&#8288;<b>69,100</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;17,275<br>D&nbsp;总&#8288;<b>817</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;300.7 | P&nbsp;总&#8288;<b>69,284</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;8,660<br>D&nbsp;总&#8288;<b>1,252</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;195.0 | P&nbsp;总&#8288;<b>69,467</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;4,342<br>D&nbsp;总&#8288;<b>1,653</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;134.5 | P&nbsp;总&#8288;<b>69,102</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;2,159<br>D&nbsp;总&#8288;<b>1,621</b>&nbsp;&#8288;/&#8288;&nbsp;单&#8288;139.4&nbsp;(&#8288;2&#8288;×&#8288;16&#8288;) |
+
+> **实测亮点**：全场 `36 分 26 秒` 零干扰跑完 **48/48 格（100.0% 命中、0 OOM / 0 抢占 / 0 失败）**，峰值功耗 **`2,800.5 W`**（8 卡每卡恒定余 **`304 MiB`**）；冷 Prefill **峰值 `78,809 tok/s`**（`1M×1` 仅 **`15.17 s`**），单流 Decode **`531–744.5 tok/s`**（`512K×1` `TPOT 1.34 ms`），`64K×32` 稳态全重叠 **`3,487.2 tok/s`**；五维验收（`:8000` Keep-Alive `0.20–0.45ms`、Vision `8/8` 并发 `0.538s`、1M NIAH `14.99s`、Python `952.3 tok/s`、CPU `ZKV1` 128K 恢复 `68.7ms`）**5/5 全部通关**。
+
+![HyperFlare Single-Instance TP8 (8x RTX PRO 5000 72GB) Dashboard](bench/reports/tp8-rtx5000-dashboard.png)
+
+### 2. `8 × RTX PRO 6000D 84GB` HyperFlare 4+4 **V3** 长上下文全矩阵（`8K → 1M × 1 → 32`，**全 48/48 格通关**，单位 `tok/s`）
 
 每格两行：`P 总 / 单`（8 卡冷 Prefill 总吞吐 / 每流均值，0 缓存）与 `D 总 / 单`（同步并发 Decode 窗口总吞吐 / 每流中位）。原始脱敏数据见 [`matrix-hf4x2-v3-48of48.json`](bench/reports/matrix-hf4x2-v3-48of48.json)（V2 基线保留在 [`matrix-hf4x2-v2-48of48.json`](bench/reports/matrix-hf4x2-v2-48of48.json)）。
 
@@ -42,7 +71,7 @@
 
 > **说明**：全场 **48/48 格零干扰通关**（`hit = 100.0%`、**0 OOM / 0 抢占 / 0 失败**，峰值整机功耗较 V2 **降 `241 W`** 至 `3,177 W`，最高温 `68°C`）；冷 Prefill **48/48 格全胜 V2（均 `+22.9%`）**、整机峰 **`68,056 tok/s`**，`1M×1` 单流仅 **`42.45 s`**（Wave 4 `98.2 s`，**`2.31×`**），`1M×16/32` 达 **`49,492 tok/s`**（`+26.8%`）；`C=32` 满并发 Decode **8/8 全胜 V2**（`16K×32` `3,332 / 3,666 ov`，`64K×32` `3,383`，`512K×32` 单流 `106.1`，`1M×32` 单流 `146.2` 反超 Wave 4 `+43.5%`）。
 
-### 2. V3 vs V2 vs Wave 4 全景对比 / 看板 / `:8100` 启动台截图
+### 3. 4+4 V3 vs V2 vs Wave 4 全景对比 / 看板 / `:8100` 启动台截图
 
 ![HyperFlare 4+4 V3 vs V2 vs Wave 4 全景提速对比](bench/reports/v3-vs-v2-vs-w4-comparison.png)
 
@@ -61,36 +90,48 @@ hyperflare_86kd/
 │   ├── 03-cutover-and-verification-runbook.md # 停机窗口导出、上线集成、验收门禁与 5 分钟回滚手册
 │   └── 04-tp8-pex89144-roadmap-and-n64-padding-plan.md # 后续演进：双 PEX89144 自改 TP8（288→320）方案与速度/KV 预估
 ├── hyperflare_86kd/
-│   ├── cli.py                                 # `ignition-86kd` 独立 CLI（零修改复用上游 ignition）
-│   ├── recipe.py                              # 84G 专属 `deepseek41_86kd` Recipe（保留 Vision+DSpark、解锁 T->0）
-│   └── ram_offload.py                         # NUMA mem_guard 内存护栏核算与启动参数生成
+│   ├── cli.py                                 # `ignition-86kd`（4+4）与 `ignition-ds41-tp8`（TP8）独立 CLI
+│   ├── recipe.py                              # 84G 专属 `deepseek41_86kd` 4+4 Recipe（保留 Vision+DSpark、解锁 T->0）
+│   ├── recipe_tp8.py                          # 🆕 单实例 TP8 `deepseek41_tp8` Recipe（适配 72G PRO 5000 / 6000D / 6000，原生 chunk=16384 + row-shard-attention + Vision=8）
+│   └── ram_offload.py                         # NUMA mem_guard 内存护栏核算（同时支持 4+4 双池与 TP8 单池 / 可选 --kv-cache-extend）
 ├── deploy/
 │   ├── env.sh                                 # `/data/hyperflare` 隔离工具链环境变量
 │   ├── export-86kd-tp4.sh                     # 停机窗口导出 84G 专属 TP4 runtime core
+│   ├── export-ds41-tp8.sh                     # 🆕 导出单实例 TP8 runtime core（288→320 + CSF + ulimit -Sn 65536）
 │   ├── start-hyperflare-4x2.sh                # 4+4 双实例编排（NUMA0 :30001 + NUMA1 :30002 + flock + mem_guard）
+│   ├── start-hyperflare-tp8.sh                # 🆕 单实例 TP8 编排（:30000，27.25M 纯显存 KV + 560G CPU ZKV1 + budget=160，可选 KV_CACHE_EXTEND=48M）
 │   ├── tf500_console_card.py                  # `:8100` 启动台新卡片模块（可选，仅挂接现有控制台时需要）
 │   ├── tf500_dual_proxy.py                    # 双模式自动探测（单飞锁）+ 前缀粘滞路由 + SSE 行缓冲模型别名改写核心库
-│   ├── standalone_4x2_router.py               # 零依赖独立流式 `:8000` 路由网关（其他机器无 xtier_86kd 时直接运行）
+│   ├── standalone_4x2_router.py               # 零依赖独立 `:8000` 网关（已升级 HTTP/1.1 Keep-Alive + TCP_NODELAY + 上游连接池，同时支持 4+4 与 TP8）
 │   ├── crontab-watchdog.fixed                 # 修复 crontab watchdog `|| ... &&` 优先级日志刷屏
 │   └── patches/
-│       ├── flashinfer-pcie-sm120.patch        # V3 必打：解锁 twoshot_pairwise 128/256/512 线程（-9%~-18.5% 延迟）+ 剪枝慢速 >16KB 候选
-│       ├── hyperflare-recipes-sm120-pcie.patch# V3 必打：禁用慢速融合 mHC（HYPERFLARE_DISABLE_FUSED_MHC_ONESHOT=1）+ 补齐 FusedSwiGLUDown benchmark_call
+│       ├── flashinfer-pcie-sm120.patch        # 必打：解锁 twoshot_pairwise 128/256/512 线程 + 剪枝慢速 >16KB 候选 + 🆕 修复 110-SM RTX PRO 5000 split-lagged mHC 越界
+│       ├── hyperflare-recipes-sm120-pcie.patch# 4+4 必打：禁用慢速融合 mHC + 补齐 FusedSwiGLUDown benchmark_call
+│       ├── hyperflare-recipes-tp8-n64.patch   # 🆕 TP8 必打：288→320 n64_repack 零填充 + CSF + world_size=8 解锁
 │       └── integrate_tf500.md                 # 可选：挂入现有 tf500_console.py / tf500_api_proxy.py 指南
 ├── bench/
-│   ├── verify_4x2_gates.py                    # 轻量门禁脚本
-│   ├── full_4x2_validation.py                 # 五维全量验收与速度矩阵（Vision/精度/抗卡顿/8K-256K×C1-32/200G×2 内存卸载实证）
-│   ├── run_matrix_hf4x2.py                    # 1:1 复刻 Wave 4 口径的 48 格（8K→1M × 1→32）断点续跑压测脚本
+│   ├── verify_4x2_gates.py                    # 4+4 轻量门禁脚本
+│   ├── full_4x2_validation.py                 # 4+4 五维全量验收与速度矩阵
+│   ├── run_matrix_hf4x2.py                    # 4+4 48 格（8K→1M × 1→32）断点续跑压测脚本
 │   ├── run_dsh_hf_e2e.py                      # 真实 @deepseek-ai/dsh 端到端编程闭环与多并发对比压测
+│   ├── run_matrix_tp8.py                      # 🆕 单实例 TP8 1:1 同口径 48 格长上下文压测脚本
+│   ├── verify_tp8_gates.py                    # 🆕 TP8 五维门禁验收（Keep-Alive / Vision 8路 / 精度+1M NIAH / 抗卡顿 / CPU ZKV1 卸载）
+│   ├── probe_tp8_tuning.py                    # 🆕 TP8 运行时 MTP budget / alpha / scheduler / VMM 扩展 4 点快测
+│   ├── render_tp8_report.py                   # 🆕 高清看板与 6000D vs PRO 5000 对比图渲染脚本
 │   └── reports/
-│       ├── 01-tf500-hyperflare-4x2-验证与调优报告.md          # V2 初代开发日志、7 项根因修复与基线实测
-│       ├── 02-tf500-hyperflare-4x2-同口径长上下文测速矩阵.md  # V3 同口径 48/48 格全量测速表与 V3/V2/W4 逐格对比
-│       ├── 03-tf500-hyperflare-4x2-v3-深度优化与对比报告.md   # V3 核级通信优化、KV 扩容 +13.6%、CPU ZKV1 卸载、dsh E2E 与路由修复全报告
+│       ├── 01-tf500-hyperflare-4x2-验证与调优报告.md
+│       ├── 02-tf500-hyperflare-4x2-同口径长上下文测速矩阵.md
+│       ├── 03-tf500-hyperflare-4x2-v3-深度优化与对比报告.md
+│       ├── 04-rtx5000-hyperflare-tp8-48格长上下文测速与调优报告.md   # 🆕 RTX PRO 5000 TP8 完整 48 格报告
+│       ├── matrix-tp8-rtx5000-48of48.json / validation-tp8-results.json / tuning-tp8-ablation.json
+│       ├── rtx6000d-4x2-vs-rtx5000-tp8-comparison.png / tp8-rtx5000-dashboard.png / tp8-vs-4x2v3-vs-w4-comparison.png
 │       ├── matrix-hf4x2-v3-48of48.json / matrix-hf4x2-v2-48of48.json
 │       ├── validation-4x2-v3-results.json / dsh-hf-4x2-v3-results.json / routing-stress-v3-results.json
 │       ├── v3-vs-v2-vs-w4-comparison.png / sparkdash-hf4x2.png / tf500-console-two-cards.png
 └── tests/
-    ├── test_recipe_and_mem_guard.py           # Recipe 契约与 NUMA mem_guard 单测
-    └── test_dual_proxy_and_console.py         # 双模式代理、粘滞路由、故障转移、模型别名与启动台卡片 Mock 端到端测试
+    ├── test_recipe_and_mem_guard.py           # 4+4 Recipe 契约与 NUMA mem_guard 单测
+    ├── test_tp8_recipe_and_mem_guard.py       # 🆕 TP8 Recipe、mem_guard、--kv-cache-extend 与 4+4 隔离单测
+    └── test_dual_proxy_and_console.py         # 代理、粘滞路由、故障转移、HTTP/1.1 Keep-Alive 与启动台卡片端到端测试
 ```
 
 ---
@@ -100,7 +141,7 @@ hyperflare_86kd/
 > **前提**：本仓库不包含模型权重与已导出的 `.safetensors` runtime core（`~474 GiB`），部署者需自行准备 `DeepSeek-V4.1-Flash-1017` 原始权重（全程只读）并在目标机器上本机执行一次导出（绑定本机 GPU 架构与 PCIe 拓扑调优结果，约 1.5 小时）。
 
 ### 1. 基础环境与依赖版本（已验证基线）
-- **硬件**：8 × SM120 Blackwell GPU（如 RTX PRO 6000D 84GB / RTX PRO 6000 96GB），推荐主机内存 `1 TiB`（`512 GiB` / `256 GiB` 见下方适配表），磁盘可用空间 `>= 1.2 TB`（存放导出缓存与打包文件）。
+- **硬件**：8 × SM120 Blackwell GPU（支持 **RTX PRO 5000 72GB [单实例 TP8]**、**RTX PRO 6000D 84GB [4+4 / TP8]**、**RTX PRO 6000 96GB [4+4 / TP8]**），推荐主机内存 `1–2 TiB`（`512 GiB` / `256 GiB` 见下方适配表），磁盘可用空间 `>= 1.2 TB`。
 - **工具链**：CUDA Toolkit `13.2.2`、PyTorch `2.14.1+cu132`（Python `3.12`）、`nvidia-cutlass-dsl==4.8.1`、Rust `1.94+`、系统包 `numactl` / `liburing-dev` / `nasm` / `protobuf-compiler` / `pkg-config` / `libssl-dev`。
 
 ### 2. 拉取 3 个上游仓并打入必选补丁（缺一不可）
@@ -110,20 +151,22 @@ export HYPERFLARE_ROOT=/data/hyperflare   # 可改为任意大空间目录
 mkdir -p "${HYPERFLARE_ROOT}/src" "${HYPERFLARE_ROOT}/bin" "${HYPERFLARE_ROOT}/cores" "${HYPERFLARE_ROOT}/logs"
 cd "${HYPERFLARE_ROOT}/src"
 
-# 1) Rust 推理引擎 Helios (flare) — 无需补丁
+# 1) Rust 推理引擎 Helios (flare) — 无需补丁（TP8 与 --kv-cache-extend 已在 9ab3c99d 验证）
 git clone https://github.com/NVIDIA/hyperflare-inference.git
-git -C hyperflare-inference checkout 3d1614ccf524c9ab3f326335c1611d498ef89136
+# 4+4 V3 验证基线: 3d1614cc；TP8 + PR #970 最新验证基线: 9ab3c99d
+git -C hyperflare-inference checkout 9ab3c99d
 # 按上游 README 编译 flare 二进制并放到 ${HYPERFLARE_ROOT}/bin/flare
 
-# 2) FlashInfer (b12x PCIe 分支) + 必打补丁
+# 2) FlashInfer (b12x PCIe 分支) + 必打补丁（含 110-SM RTX PRO 5000 修复）
 git clone https://github.com/local-inference-lab/flashinfer.git
-git -C flashinfer checkout 5a8ceed80ccc58e11a4d49ccc910f52967699c09
+git -C flashinfer checkout 9c1dd0ac
 git -C flashinfer apply /path/to/hyperflare_86kd/deploy/patches/flashinfer-pcie-sm120.patch
 
-# 3) HyperFlare Recipes + 必打补丁
+# 3) HyperFlare Recipes + 补丁
 git clone https://github.com/local-inference-lab/hyperflare-recipes.git
-git -C hyperflare-recipes checkout 20e360ba903f56d870eb05b2baaa84f2553c9d9a
-git -C hyperflare-recipes apply /path/to/hyperflare_86kd/deploy/patches/hyperflare-recipes-sm120-pcie.patch
+git -C hyperflare-recipes checkout 07fa087d
+# 若部署 4+4：应用 hyperflare-recipes-sm120-pcie.patch；若部署 TP8（含 72GB RTX PRO 5000）：应用 hyperflare-recipes-tp8-n64.patch
+git -C hyperflare-recipes apply /path/to/hyperflare_86kd/deploy/patches/hyperflare-recipes-tp8-n64.patch
 
 # 4) 在隔离 Python 3.12 venv 中以 editable 方式安装
 pip install -e ./flashinfer --no-build-isolation --no-deps
@@ -131,40 +174,51 @@ pip install -e ./hyperflare-recipes --no-deps
 pip install -e /path/to/hyperflare_86kd --no-deps
 ```
 
-**为什么这 2 份 V3 补丁必打？**（注：上游 2026-12-12 `main` 已合并 `reserve_sms`、`vocabulary_sampling` 与动态源码依赖）
-- [`flashinfer-pcie-sm120.patch`](deploy/patches/flashinfer-pcie-sm120.patch)：① **自研突破**——将 `twoshot_pairwise` CTA 线程从硬编码 `128` 解锁为 `(128, 256, 512)` 硬件实测择优，无 Switch TP4 `M=8..128` AllReduce 延迟降低 **`9%–18.5%`**（每步净省 `1.33 ms`，校验误差 `0.0000`）；② 剪枝 `>16 KiB` 慢速 `oneshot`/`pull`/`twoshot_pull` 调优候选（单形状 `287 → 28`），消除导出调优超时。
-- [`hyperflare-recipes-sm120-pcie.patch`](deploy/patches/hyperflare-recipes-sm120-pcie.patch)：① `mhc_overlap.py` 新增 `HYPERFLARE_DISABLE_FUSED_MHC_ONESHOT=1`（默认开），屏蔽无 Switch / IOMMU 下慢 `1.16×–16.2×` 的融合 mHC AllReduce；② `dense_epilogues.py` 补全 `PreparedFusedSwiGLUDown._benchmark_call`，解锁 SM120 `128×256` raster 策略调优。
+**为什么这些补丁必打？**
+- [`flashinfer-pcie-sm120.patch`](deploy/patches/flashinfer-pcie-sm120.patch)：① **自研突破**——将 `twoshot_pairwise` CTA 线程解锁为 `(128, 256, 512)` 硬件实测择优，无 Switch AllReduce 延迟降低 **`9%–18.5%`**；② 剪枝 `>16 KiB` 慢速候选；③ **🆕 修复 110-SM RTX PRO 5000 在 `_split_lagged.py` 中的 `readonly_fn_m8_grid_ctas` 缓冲区越界**（零影响 `>=128 SM` 6000D 与 `48 SM` GB10）。
+- [`hyperflare-recipes-sm120-pcie.patch`](deploy/patches/hyperflare-recipes-sm120-pcie.patch)（4+4）：屏蔽无 Switch 下慢速融合 mHC AllReduce 并补齐 `PreparedFusedSwiGLUDown._benchmark_call`。
+- [`hyperflare-recipes-tp8-n64.patch`](deploy/patches/hyperflare-recipes-tp8-n64.patch)（TP8）：在 `load_fp4_experts` 中实现 `288 → 320` 零填充 `n64_repack` + 在线 CSF，并解锁 `bootstrap.py` / `trellismx.py` 的 `world_size=8` 支持。
 
-### 3. 导出本机 TP4 Runtime Core（约 1.5 小时，需 4 卡空闲）
+### 3. 导出与启动：4+4 模式 vs 单实例 TP8 模式（含 RTX PRO 5000 72GB）
 
+**方式一：🆕 单实例 TP8（推荐 8×RTX PRO 5000 72GB，亦支持 6000D / 6000）**
 ```bash
+# 1) 导出单文件 TP8 核心（约 1.5 小时，需 8 卡空闲，自动设置 ulimit -Sn 65536）
+MODEL_DIR=/path/to/DeepSeek-V4.1-Flash-1214 \
+HYPERFLARE_ROOT=/data/hyperflare \
+bash deploy/export-ds41-tp8.sh
+
+# 2) 启动 TP8 冠军配置（:30000；27.25M 纯显存 KV + 560 GiB CPU ZKV1 DRAM + budget=160；如需 48M VMM 加 KV_CACHE_EXTEND=48M）
+HYPERFLARE_ROOT=/data/hyperflare \
+bash deploy/start-hyperflare-tp8.sh
+
+# 3) 启动统一 HTTP/1.1 Keep-Alive + TCP_NODELAY 网关（:8000/v1 -> :30000）
+python3 deploy/standalone_4x2_router.py \
+  --host 0.0.0.0 --port 8000 \
+  --ports 30000 --max-inflight 32
+```
+
+**方式二：4+4 双 TP4 模式（原 `tf500` 8×RTX PRO 6000D 84GB / 96GB）**
+```bash
+# 1) 导出本机 TP4 Runtime Core（约 1.5 小时，需 4 卡空闲）
 MODEL_DIR=/path/to/DeepSeek-V4.1-Flash-1017 \
 GPUS=0,1,2,3 \
 HYPERFLARE_ROOT=/data/hyperflare \
 bash deploy/export-86kd-tp4.sh
-```
 
-> 首次使用本地自签名 Core 前，需对签名公钥做一次信任登记（写入 `~/.config/flare/trust.toml`，后续无感启动）：
-> ```bash
-> /data/hyperflare/bin/flare run /data/hyperflare/cores/ds41-86kd-tp4.safetensors \
->   --gpus 0,1,2,3 --stage-only --dangerously-approve-key <导出日志打印的公钥> \
->   --dangerously-accept-publisher local-development
-> ```
-
-### 4. 启动 4+4 双实例与统一 `:8000` 流式路由
-
-```bash
-# 终端 1（或 systemd）：拉起双 TP4 实例 (:30001 & :30002)
+# 2) 拉起双 TP4 实例 (:30001 & :30002)
 HYPERFLARE_ROOT=/data/hyperflare \
 bash deploy/start-hyperflare-4x2.sh
 
-# 终端 2（或 systemd）：拉起本仓自带零依赖独立路由 (:8000/v1 -> :30001/:30002)
+# 3) 拉起统一 HTTP/1.1 Keep-Alive 流式路由 (:8000/v1 -> :30001/:30002)
 python3 deploy/standalone_4x2_router.py \
   --host 0.0.0.0 --port 8000 \
   --ports 30001,30002 \
   --max-inflight 16 --max-skew 10 \
   --api-key "sk-your-secret-key"
 ```
+
+> 首次使用本地自签名 Core 前，若处于非交互终端，可在首次 `flare run` 附加 `--dangerously-approve-key <日志打印的公钥指纹> --dangerously-accept-publisher local-development` 写入 `~/.config/flare/trust.toml`，后续即可通过启动脚本无感拉起。
 
 ---
 
@@ -263,7 +317,7 @@ python3 deploy/standalone_4x2_router.py \
 ## 七、快速验证（纯离线，不影响线上服务）
 
 ```bash
-# 运行全部 39 项离线单测（含 AMD NPS4 interleave、单飞锁防惊群、独立 SSE 流式路由端到端 Mock）
+# 运行全部 43 项离线单测（含 4+4 / TP8 Recipe、mem_guard、--kv-cache-extend、HTTP/1.1 Keep-Alive 网关与单飞锁端到端 Mock）
 pytest -v
 ```
 
@@ -271,9 +325,9 @@ pytest -v
 
 ---
 
-## 八、后续演进：双 PEX89144（`x32 平衡 + x32 fabric`）自改 TP8 方案与预估
+## 八、自改 TP8（`288 → 320`）落地进展与双 PEX89144 展望
 
-> 完整源码审计、SM120 `k64` 硬件拍数证明、显存逐字节核账与到货验收清单见 [`docs/04-tp8-pex89144-roadmap-and-n64-padding-plan.md`](docs/04-tp8-pex89144-roadmap-and-n64-padding-plan.md)。
+> **2026-12-15 已在无 Switch 双路 EPYC + `8 × NVIDIA RTX PRO 5000 72GB` 上完成完整落地与 48/48 格实测通关**（详见 [`bench/reports/04-rtx5000-hyperflare-tp8-48格长上下文测速与调优报告.md`](bench/reports/04-rtx5000-hyperflare-tp8-48格长上下文测速与调优报告.md)），实测冷 Prefill 峰值 **`78,809 tok/s`**、单流 Decode **`531–744.5 tok/s`**、`1M×1` 冷 TTFT **`15.17 s`**、纯显存统一 KV **`27.25M`**，已全面验证并超越此前单流理论预估！原 PEX89144 架构调研与逐字节显存核账留档于 [`docs/04-tp8-pex89144-roadmap-and-n64-padding-plan.md`](docs/04-tp8-pex89144-roadmap-and-n64-padding-plan.md)。
 
 上游 `hyperflare-recipes` 目前将 `deepseek41` 限制在 `TP3 / TP4 / TP6`，核心原因在于 `moe_intermediate_size = 2304` 切到 TP8 后为 **`288`**（`288 % 128 == 32`），默认会被 FlashInfer `b12x` 自动补零到 `384`（多占 `+33.3%` 权重与算力）。
 

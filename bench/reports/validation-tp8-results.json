@@ -1,0 +1,155 @@
+{
+  "started_at": "2026-12-14T23:07:02Z",
+  "port": 8000,
+  "model": "DeepSeek-V4.1-Flash-1214",
+  "keepalive": {
+    "pass": true,
+    "models_reused_single_socket": true,
+    "models_keepalive_5x_ms": [
+      0.447,
+      0.262,
+      0.24,
+      0.21,
+      0.2
+    ],
+    "models_close_5x_ms": [
+      1.741,
+      1.743,
+      1.726,
+      1.544,
+      1.68
+    ],
+    "chat_sse_reused_single_socket": true,
+    "chat_sse_hdr_5x_ms": [
+      0.83,
+      0.44,
+      0.38,
+      0.35,
+      0.34
+    ],
+    "chat_sse_total_5x_ms": [
+      9.98,
+      9.52,
+      9.29,
+      8.88,
+      8.62
+    ]
+  },
+  "vision": {
+    "pass": true,
+    "shapes": {
+      "ok": true,
+      "ttft_s": 0.0599,
+      "text": "3 red circles and 2 blue squares."
+    },
+    "ocr_math": {
+      "ok": true,
+      "ttft_s": 0.0611,
+      "text": "The exact text in the image is:\n\n**HF-TP8**\n**19 + 23 = ?**\n\nThe result of the math expression is:\n**42**"
+    },
+    "concurrent_8": {
+      "ok_count": 8,
+      "total": 8,
+      "wall_s": 0.538
+    }
+  },
+  "accuracy": {
+    "math": {
+      "ok": true,
+      "tps": 507.0,
+      "text": "287663, 6, 27",
+      "note": "347*829=287663, 2^20 mod 97=6, 10^6 mod 97=27 (reasoning enabled)"
+    },
+    "derangement": {
+      "ok": true,
+      "tps": 0.0,
+      "text": "44"
+    },
+    "python_exec": {
+      "ok": true,
+      "tps": 952.3
+    },
+    "json_mode": {
+      "ok": true,
+      "lat_s": 0.11
+    },
+    "tool_calling": {
+      "ok": true,
+      "lat_s": 0.127
+    },
+    "chinese": {
+      "ok": true,
+      "tps": 319.9,
+      "text": "张量并行中每层前向和反向都需要在多卡间交换中间激活或梯度，通信发生在模型的关键路径上，其延迟直接叠加到每步训练时间中。由于这类小规模、高频的集合通信无法像大块数据传输那样被带宽掩盖，延迟往往成为扩展效率的主要瓶颈。"
+    },
+    "niah_64k": {
+      "ok": true,
+      "prompt_tokens": 65357,
+      "ttft_s": 0.8565,
+      "text": "TP8-NEEDLE-99230A6C"
+    },
+    "niah_128k": {
+      "ok": true,
+      "prompt_tokens": 130892,
+      "ttft_s": 1.7035,
+      "text": "TP8-NEEDLE-A08B804B"
+    },
+    "niah_1m": {
+      "ok": true,
+      "prompt_tokens": 1039824,
+      "ttft_s": 14.9892,
+      "text": "TP8-NEEDLE-6D0EAFEC"
+    },
+    "pass": true
+  },
+  "anti_stall": {
+    "pass": true,
+    "decode_tps": 335.8,
+    "itl_p50_ms": 0.01,
+    "itl_p99_ms": 8.18,
+    "itl_max_ms": 220.72,
+    "stalls_over_250ms": 0,
+    "injected_64k_ttft_s": 1.0945
+  },
+  "ram_offload": {
+    "pass": true,
+    "cold_128k_ttft_s": 1.6673,
+    "hot_gpu_ttft_s": 0.0295,
+    "flushed_tokens": 33931896,
+    "dram_restore_ttft_s": 0.0687,
+    "dram_restore_speedup_x": 24.27,
+    "restore_cached_tokens": 130546,
+    "restore_prompt_tokens": 130548,
+    "secret_verified": true,
+    "swap_delta_mib": 0.0,
+    "metrics_sample": {
+      "flare_kv_codec_active{placement=\"cpu\"}": "1",
+      "flare_kv_codec_original_bytes_total{placement=\"cpu\"}": "188909518848",
+      "flare_kv_codec_stored_bytes_total{placement=\"cpu\"}": "18985058691",
+      "flare_kv_codec_failed_windows_total{placement=\"cpu\"}": "0",
+      "flare_kv_codec_transform_nanoseconds_total{placement=\"cpu\"}": "16737956533",
+      "flare_kv_codec_verification_failures_total{stage=\"stored\"}": "0",
+      "flare_kv_codec_verification_failures_total{stage=\"original\"}": "0",
+      "flare_host_cache_restores_total{tier=\"gpu\"}": "0",
+      "flare_host_cache_restores_total{tier=\"dram\"}": "0",
+      "flare_host_cache_restores_total{tier=\"nvme\"}": "0",
+      "flare_engram_gathers_total": "44960",
+      "flare_engram_gather_nanoseconds_total": "106905539109",
+      "flare_engram_row_cache_hits_total": "0",
+      "flare_engram_row_cache_misses_total": "0",
+      "flare_engram_row_cache_evictions_total": "0",
+      "flare_engram_row_cache_resident_rows": "0",
+      "flare_engram_row_cache_capacity_rows": "0",
+      "flare_engram_row_cache_bytes": "0",
+      "flare_engram_resident_scale_bytes": "0",
+      "flare_engram_disk_reads_total": "0",
+      "flare_engram_disk_bytes_total": "0",
+      "flare_engram_disk_plan_nanoseconds_total": "0",
+      "flare_engram_disk_submit_nanoseconds_total": "0",
+      "flare_engram_disk_wait_nanoseconds_total": "0",
+      "flare_engram_disk_complete_nanoseconds_total": "0"
+    }
+  },
+  "completed_at": "2026-12-14T23:15:07Z",
+  "all_pass": true
+}

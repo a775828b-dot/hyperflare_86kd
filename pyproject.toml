@@ -21,6 +21,7 @@ test = [
 
 [project.scripts]
 ignition-86kd = "hyperflare_86kd.cli:main"
+ignition-ds41-tp8 = "hyperflare_86kd.cli:main_tp8"
 
 [tool.setuptools.packages.find]
 include = ["hyperflare_86kd*"]
