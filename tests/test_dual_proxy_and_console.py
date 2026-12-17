@@ -1654,3 +1654,47 @@ def test_backend_mode_probe_single_port_tp8_label():
     probe_4x2._probe_models = lambda port, auth_key=None: (port in (30001, 30002), "DeepSeek-V4.1-Flash-1214")
     res_4x2 = probe_4x2.detect()
     assert res_4x2["label"] == "HyperFlare · 4+4 (2/2)"
+
+def test_standalone_router_hot_reload_subkeys_and_protected_master(tmp_path):
+    """Master key always works; sub-keys hot-reload on create/delete/expiry without restart."""
+    import json
+    import time
+    from pathlib import Path
+    import sys
+
+    deploy_dir = str(Path(__file__).resolve().parents[1] / "deploy")
+    if deploy_dir not in sys.path:
+        sys.path.insert(0, deploy_dir)
+    import standalone_4x2_router as sr
+
+    keys_file = tmp_path / "router.key.keys.json"
+    auth = sr.ApiKeyAuthorizer(master_key="sk-master-fixed", keys_file=keys_file)
+
+    assert auth.enabled is True
+    assert auth.verify("sk-master-fixed") is True
+    assert auth.verify("xfk_temp_1") is False
+    assert auth.extra_key_count() == 0
+
+    # Create a valid sub-key + an expired sub-key -> hot-reloads immediately
+    keys_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "keys": [
+                    {"id": "k1", "name": "test-1", "key": "xfk_temp_1", "expires_at": 0},
+                    {"id": "k2", "name": "expired", "key": "xfk_expired", "expires_at": int(time.time()) - 10},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert auth.verify("sk-master-fixed") is True
+    assert auth.verify("xfk_temp_1") is True
+    assert auth.verify("xfk_expired") is False
+    assert auth.extra_key_count() == 1
+
+    # Delete sub-key -> immediately revoked, master key unaffected
+    keys_file.write_text(json.dumps({"version": 1, "keys": []}), encoding="utf-8")
+    assert auth.verify("xfk_temp_1") is False
+    assert auth.verify("sk-master-fixed") is True
+    assert auth.extra_key_count() == 0

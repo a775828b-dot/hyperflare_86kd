@@ -141,6 +141,87 @@ class _UpstreamConnPool:
                 pass
 
 
+class ApiKeyAuthorizer:
+    """Thread-safe hot-reloading authorizer for a permanent master key + JSON sub-keys file.
+
+    Sub-keys are stored in the companion JSON format produced by ProxyKeyStore
+    (`{"version": 1, "keys": [{"id": ..., "key": ..., "expires_at": 0}, ...]}`).
+    Hot-reloads automatically on `(mtime_ns, size)` change with zero router restart.
+    """
+
+    def __init__(
+        self,
+        *,
+        master_key: str | None = None,
+        keys_file: Path | str | None = None,
+    ) -> None:
+        self.master_key: str | None = (master_key or "").strip() or None
+        self.keys_file: Path | None = Path(keys_file) if keys_file else None
+        self._lock = threading.Lock()
+        self._cache_sig: tuple[int, int] | None = None
+        self._cache_keys: tuple[tuple[str, float], ...] = ()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.master_key) or (self.keys_file is not None and self.keys_file.is_file())
+
+    def _load_extra_keys(self) -> tuple[tuple[str, float], ...]:
+        if self.keys_file is None:
+            return ()
+        try:
+            st = self.keys_file.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            with self._lock:
+                self._cache_sig = None
+                self._cache_keys = ()
+            return ()
+        with self._lock:
+            if self._cache_sig == sig:
+                return self._cache_keys
+        parsed: list[tuple[str, float]] = []
+        try:
+            raw = json.loads(self.keys_file.read_text(encoding="utf-8"))
+            items = raw.get("keys", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            for item in items:
+                if isinstance(item, dict):
+                    k = str(item.get("key") or "").strip()
+                    if not k:
+                        continue
+                    try:
+                        exp = float(item.get("expires_at") or 0)
+                    except (TypeError, ValueError):
+                        exp = 0.0
+                    parsed.append((k, exp))
+        except (OSError, ValueError):
+            parsed = []
+        result = tuple(parsed)
+        with self._lock:
+            self._cache_sig = sig
+            self._cache_keys = result
+        return result
+
+    def extra_key_count(self) -> int:
+        now = time.time()
+        return sum(1 for _k, exp in self._load_extra_keys() if not exp or now < exp)
+
+    def verify(self, supplied: str, *, now: float | None = None) -> bool:
+        extras = self._load_extra_keys()
+        if not self.master_key and not extras:
+            return True
+        if not supplied:
+            return False
+        matched = False
+        if self.master_key and hmac.compare_digest(supplied, self.master_key):
+            matched = True
+        cur = time.time() if now is None else now
+        for key, exp in extras:
+            if hmac.compare_digest(supplied, key):
+                if not exp or cur < exp:
+                    matched = True
+        return matched
+
+
 class StreamingRouterHTTPServer(ThreadingHTTPServer):
     request_queue_size = 256
     daemon_threads = True
@@ -158,6 +239,7 @@ def make_streaming_router_handler(
     router: dp.HyperFlareDualRouter,
     *,
     api_key: str | None = None,
+    api_keys_file: Path | str | None = None,
     upstream_timeout_s: float = 1800.0,
     connect_timeout_s: float = 15.0,
     keepalive_timeout_s: float = DEFAULT_KEEPALIVE_TIMEOUT_S,
@@ -165,6 +247,7 @@ def make_streaming_router_handler(
     """Build an HTTP/1.1 Keep-Alive handler supporting full SSE streaming + JSON passthrough."""
 
     upstream_pool = _UpstreamConnPool()
+    authorizer = ApiKeyAuthorizer(master_key=api_key, keys_file=api_keys_file)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "HyperFlareRouter/1.1"
@@ -209,11 +292,11 @@ def make_streaming_router_handler(
             self.wfile.flush()
 
         def _check_auth(self) -> bool:
-            if not api_key:
+            if not authorizer.enabled:
                 return True
             auth = self.headers.get("Authorization", "")
             supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "").strip()
-            return bool(supplied) and hmac.compare_digest(supplied, api_key)
+            return authorizer.verify(supplied)
 
         def _read_chunked_body(self) -> tuple[bytes | None, int]:
             """Decode a `Transfer-Encoding: chunked` request body; returns `(bytes, 200)` or `(None, 400|413)`."""
@@ -273,6 +356,7 @@ def make_streaming_router_handler(
                         "backend_port": target["port"],
                         "backend_ports": target["ports"],
                         "backend_label": target["label"],
+                        "auth_extra_keys": authorizer.extra_key_count(),
                         "router": router.stats(target["ports"]),
                     },
                     keep_alive=want_keep_alive,
@@ -540,6 +624,8 @@ def main() -> int:
                     help="sticky prefix LRU capacity (default: env TF500_PROXY_STICKY_MAX_ENTRIES or 250000)")
     ap.add_argument("--api-key", default=os.environ.get("ROUTER_API_KEY", ""))
     ap.add_argument("--api-key-file", default=os.environ.get("ROUTER_API_KEY_FILE", ""))
+    ap.add_argument("--api-keys-file", default=os.environ.get("ROUTER_API_KEYS_FILE", ""),
+                    help="optional hot-reloaded JSON sub-keys store (default: <api-key-file>.keys.json)")
     ap.add_argument("--probe-ttl-s", type=float, default=5.0)
     ap.add_argument("--probe-fail-threshold", type=int, default=2,
                     help="consecutive /v1/models timeouts before a live backend is dropped")
@@ -556,6 +642,12 @@ def main() -> int:
     api_key = args.api_key.strip() or None
     if not api_key and args.api_key_file:
         api_key = Path(args.api_key_file).read_text(encoding="utf-8").strip() or None
+    api_keys_file: Path | None = None
+    if args.api_keys_file.strip():
+        api_keys_file = Path(args.api_keys_file.strip())
+    elif args.api_key_file.strip():
+        kf = Path(args.api_key_file.strip())
+        api_keys_file = kf.with_name(kf.name + ".keys.json")
 
     probe = dp.BackendModeProbe(
         host=args.backend_host,
@@ -579,6 +671,7 @@ def main() -> int:
             probe,
             router,
             api_key=api_key,
+            api_keys_file=api_keys_file,
             keepalive_timeout_s=args.keepalive_timeout_s,
         ),
     )
