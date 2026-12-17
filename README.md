@@ -3,7 +3,7 @@
 面向 **8 卡 Blackwell（SM120）服务器** 的 **DeepSeek-V4.1-Flash（`1017` / `1214`）** HyperFlare 独立工程仓，原生支持两种互补架构且**互不干扰**：
 
 1. **4+4 极速模式（`2 × TP4` 双实例，原 `tf500` 8 × RTX PRO 6000D 84GB / RTX PRO 6000 96GB）**：物理隔离双 Socket（0 跨 UPI 通信）、32 并发、保留 Vision + DSpark 7-draft、NUMA 本地内存 `ZKV1` 卸载，与 `:8100` 启动台 `ds41-86kd` 一键互切。
-2. **🆕 单实例 TP8 模式（现已正式支持 `8 × NVIDIA RTX PRO 5000 72GB` 及 6000D / 6000，升级至 V2 无损版）**：通过自研 `288 → 320` 零填充重排（`n64_repack` + 默认 `native` 零解压 / 可选 CSF）、**110-SM RTX PRO 5000 `b12x` 核级修复** 及 **Tier 1+2 宿主机 PCIe / 融合 mHC / `remote_push_rsag` 提速**，在 72GB 显存、严格 `--mla-compute-mode bf16` 零精度损失下解锁原生 `--row-shard-attention`、`--prefill-chunk-size 16384`、`--image-concurrency 8`、`--packed-prefill` 与 **`25.01M`（`csf` 可达 `27.25M`）单池完全统一纯显存 FP4 KV**（支持按需开启 `--kv-cache-extend 48M` 两级 CUDA VMM）+ **`560 GiB` CPU `ZKV1`（`9.59×` 无损压缩）DRAM 卸载** + 升级版 **`:8000` HTTP/1.1 Keep-Alive + `TCP_NODELAY` 统一网关**。
+2. **🆕 单实例 TP8 模式（现已正式支持 `8 × NVIDIA RTX PRO 5000 72GB` 及 6000D / 6000，升级至 V2 无损版）**：通过自研 `288 → 320` 零填充重排（`n64_repack` + 默认 `native` 零解压 / 可选 CSF）、**110-SM RTX PRO 5000 `b12x` 核级修复** 及 **Tier 1+2 宿主机 PCIe / 融合 mHC / `remote_push_rsag` 提速**，在 72GB 显存、严格 `--mla-compute-mode bf16` 零精度损失下解锁原生 `--row-shard-attention`、`--prefill-chunk-size 16384`、`--image-concurrency 8`、`--packed-prefill` 与 **`25.01M`（`csf` 可达 `27.25M`）单池完全统一纯显存 FP4 KV**（支持按需开启 `--kv-cache-extend 48M` 两级 CUDA VMM）+ **最高 `1,512 GiB`（2.2 TiB 宿主机，`c=48` 满配）/ `560 GiB`（1 TiB 宿主机，`c=32`）CPU `ZKV1`（`9.59×` 无损压缩）DRAM 卸载** + 升级版 **`:8000` HTTP/1.1 Keep-Alive + `TCP_NODELAY` + 250K 粘滞 LRU 统一网关**。
 
 ---
 
@@ -78,6 +78,31 @@
 ![HyperFlare 4+4 V3 Decode & Prefill Dashboard](bench/reports/sparkdash-hf4x2.png)
 
 ![TF500 启动台双卡片](bench/reports/tf500-console-two-cards.png)
+
+### 4. 🆕 `8 × RTX PRO 5000 72GB` 单实例 TP8 `c=48` + `1,512 GiB` CPU `ZKV1` 大内存满配实测（2026-12-17）
+
+在双路 `2 × EPYC 9K65 + 2.2 TiB DDR5` 服务器上，通过 `MAX_CONCURRENCY=48`（`--speculative-token-capacity 320 --speculative-graph-budget 112`）、最优 `--mtp-token-budget 240`、`HOST_RAM_GIB=2228` + `PREFIX_CACHE_GIB=1728`（`mem_guard` 自动压入 **`1,512 GiB` CPU `ZKV1`**，约 `~170M+` 无损 DRAM KV 池，`Swap Δ=0`，宿主机仍留 `~401 GiB` 可用内存）及 `GPU_RESERVE_GIB=6.5`（兼容 Driver 595 大页表开销与多卡 RM 保留差异，实得 `17.37M` 纯显存统一 KV），完整跑通 `C=1 → 48` 12 格同口径实测（原始数据见 [`tp8_c48_1512g_mtp240_20261217.json`](bench/reports/tp8_c48_1512g_mtp240_20261217.json)）：
+
+| 上下文 × 并发 | 冷 Prefill 总吞吐 | 并发 Decode（重叠峰 / 窗口墙钟） | 单流 Decode 中位 | 缓存命中 | 整机 GPU 功耗 |
+|---|---:|---:|---:|---:|---:|
+| **`8K × 1`** | `39,062 tok/s` | **`620.0`** / `620.0 tok/s` | `620.0 tok/s` | `100.0%` | `848 W` |
+| **`8K × 4`** | `51,272 tok/s` | **`1,266.7`** / `1,150.7 tok/s` | `322.1 tok/s` | `100.0%` | `1,303 W` |
+| **`8K × 16`** | `55,291 tok/s` | **`2,319.5`** / `2,068.5 tok/s` | `149.4 tok/s` | `100.0%` | `1,978 W` |
+| **`8K × 32`** | `62,926 tok/s` | **`3,374.9`** / `2,879.0 tok/s` | `109.7 tok/s` | `100.0%` | `2,268 W` |
+| **`8K × 48`** | `62,240 tok/s` | **`3,872.0`** / `3,335.2 tok/s` | `83.4 tok/s` | `100.0%` | `2,357 W` |
+| **`64K × 16`** | `80,141 tok/s` | **`2,527.5`** / `2,175.4 tok/s` | `164.8 tok/s` | `100.0%` | `2,674 W` |
+| **`64K × 32`** | **`81,134 tok/s`** | **`3,244.7`** / `2,713.6 tok/s` | `103.6 tok/s` | `100.0%` | `2,664 W` |
+| **`64K × 48`** | `80,796 tok/s` | **`3,792.9`** / `3,129.0 tok/s` | `81.9 tok/s` | `100.0%` | `2,684 W` |
+| **`128K × 32`** | `80,994 tok/s` | **`3,402.9`** / `2,785.7 tok/s` | `110.2 tok/s` | `100.0%` | `2,707 W` |
+| **`128K × 48`** | `80,683 tok/s` | **`3,773.7`** / `3,081.7 tok/s` | `81.0 tok/s` | `100.0%` | `2,724 W` |
+| **`512K × 32`** | `76,606 tok/s` | **`3,113.6`** / `2,300.6 tok/s` | `97.9 tok/s` | `100.0%` | `2,764 W` |
+| **`512K × 48`** *(25.17M > 17.37M VRAM)* | `75,453 tok/s` | `120.0 tok/s`（墙钟，ZKV1 往返） | `90.2 tok/s` | `45.8%` | `2,671 W` |
+
+> **关键工程结论与运行时调优（2026-12-17）**：
+> - **`MTP_TOKEN_BUDGET` 三档实测对比（`192` vs `240` vs `320`，`c=48`）**：[`tp8_c48_mtp192_sweep_20261217.json`](bench/reports/tp8_c48_mtp192_sweep_20261217.json) 与 [`tp8_c48_mtp320_sweep_20261217.json`](bench/reports/tp8_c48_mtp320_sweep_20261217.json) 实测表明 **`MTP_TOKEN_BUDGET=240` 全段最优**——`8K×1` 达 `620.0 tok/s`（`192`: `564.2`, `320`: `600.6`），`8K×16` 达 `2,319.5 tok/s`（较 `192/320` 高 `+7.5%`），且 `8K×48` / `64K×48` 墙钟吞吐均居首位，`start-hyperflare-tp8.sh` 已按 `MAX_CONCURRENCY>=48` 自动选择 `240`。
+> - **`:8000` 网关升级**：粘滞前缀路由默认 LRU 容量由 `100,000` 扩至 **`250,000`**（可通过 `TF500_PROXY_STICKY_MAX_ENTRIES` / `--max-entries` 配置），并修正单端口 TP8 探测标签为 **`HyperFlare · TP8`**；`:8000` 端到端 `8K×48` 压测（开启鉴权）实测冷 Prefill `61,404 tok/s`、Decode 重叠峰 `3,843.8 tok/s`（`100%` 命中、`0` 错误），与直连 `:30000` 差距 `< 0.8%`。
+> - **超大 ZKV1 池（`1,512 GiB`）显存保留说明**：每卡映射 `1,512 GiB` 锁页主机内存约额外占用 `~2.2 GiB` GPU 页表开销，因此在 `start-hyperflare-tp8.sh` 中将默认 `GPU_RESERVE_GIB` 设为 `6.5`（1 TiB 机器配 `560 GiB` ZKV1 时可改回 `GPU_RESERVE_GIB=1.0` 获取完整 `25.01M` 纯显存 KV）。
+
 ---
 
 ## 三、目录结构
@@ -99,7 +124,7 @@ hyperflare_86kd/
 │   ├── export-86kd-tp4.sh                     # 停机窗口导出 84G 专属 TP4 runtime core
 │   ├── export-ds41-tp8.sh                     # 🆕 导出单实例 TP8 runtime core（288→320 + native/csf + 融合 mHC + ulimit -Sn 65536）
 │   ├── start-hyperflare-4x2.sh                # 4+4 双实例编排（NUMA0 :30001 + NUMA1 :30002 + flock + mem_guard）
-│   ├── start-hyperflare-tp8.sh                # 🆕 单实例 TP8 编排（:30000，25.01M/27.25M 纯显存 KV + 560G CPU ZKV1 + budget=160，可选 KV_CACHE_EXTEND=48M）
+│   ├── start-hyperflare-tp8.sh                # 🆕 单实例 TP8 编排（:30000，支持 c=48 + 1,512G CPU ZKV1 + budget=240 或 c=32 + 560G，可选 KV_CACHE_EXTEND=48M）
 │   ├── tf500_console_card.py                  # `:8100` 启动台新卡片模块（可选，仅挂接现有控制台时需要）
 │   ├── tf500_dual_proxy.py                    # 双模式自动探测（单飞锁）+ 前缀粘滞路由 + SSE 行缓冲模型别名改写核心库
 │   ├── standalone_4x2_router.py               # 零依赖独立 `:8000` 网关（已升级 HTTP/1.1 Keep-Alive + TCP_NODELAY + 上游连接池，同时支持 4+4 与 TP8）
@@ -317,7 +342,7 @@ python3 deploy/standalone_4x2_router.py \
 ## 七、快速验证（纯离线，不影响线上服务）
 
 ```bash
-# 运行全部 44 项离线单测（含 4+4 / TP8 Recipe、mem_guard、--kv-cache-extend、HTTP/1.1 Keep-Alive 网关与单飞锁端到端 Mock）
+# 运行全部 46 项离线单测（含 4+4 / TP8 Recipe、mem_guard、--kv-cache-extend、HTTP/1.1 Keep-Alive 网关与单飞锁端到端 Mock）
 pytest -v
 ```
 

@@ -464,7 +464,7 @@ class HyperFlareDualRouter:
         self,
         ports: tuple[int, int] = (30001, 30002),
         *,
-        max_entries: int = 100_000,
+        max_entries: int | None = None,
         ttl_s: float = 7200.0,
         max_inflight: int = 16,
         max_skew: int = 10,
@@ -476,7 +476,12 @@ class HyperFlareDualRouter:
     ):
         self.ports = tuple(ports)
         self.dp_size = len(self.ports)
-        self.max_entries = max_entries
+        raw_max_entries = (
+            max_entries
+            if max_entries is not None
+            else _env_int_signed("TF500_PROXY_STICKY_MAX_ENTRIES", 250_000)
+        )
+        self.max_entries = max(1_000, int(raw_max_entries))
         self.ttl_s = ttl_s
         self.max_inflight = max_inflight
         self.max_skew = max_skew
@@ -1077,7 +1082,7 @@ class BackendModeProbe:
                     "online": True,
                     "auth_required": False,
                     "upstream_model": hf_model or "DeepSeek-V4.1-Flash",
-                    "label": f"HyperFlare · 4+4 ({len(live_hf)}/2)",
+                    "label": "HyperFlare · TP8" if len(self.hf_ports) == 1 else f"HyperFlare · 4+4 ({len(live_hf)}/{len(self.hf_ports)})",
                 }
             else:
                 result = {

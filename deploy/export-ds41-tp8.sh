@@ -7,7 +7,7 @@
 #   - --row-shard-prefill + --row-shard-attention ON
 #   - --prefill-chunk-size 16384 (native)
 #   - --image-concurrency 8 (Vision ON)
-#   - --max-concurrency 32 (DSpark 7-draft, cap=256, graph_budget=96)
+#   - --max-concurrency 48 (default; DSpark 7-draft, auto cap=320/budget=112; override =32 -> 256/96)
 #
 # Safety guard: aborts immediately if GPUs 0-7 currently hold > 2048 MiB VRAM.
 
@@ -25,10 +25,17 @@ MODEL_DIR="${MODEL_DIR:-/data/models/deepseek-ai/DeepSeek-V4.1-Flash-1214}"
 OUT_CORE="${OUT_CORE:-${HYPERFLARE_ROOT}/cores/ds41-1214-tp8.safetensors}"
 VENV_DIR="${VENV_DIR:-${HYPERFLARE_ROOT}/venv}"
 GPUS="${GPUS:-0,1,2,3,4,5,6,7}"
-MAX_CONCURRENCY="${MAX_CONCURRENCY:-32}"
+MAX_CONCURRENCY="${MAX_CONCURRENCY:-48}"
 PREFILL_CHUNK="${PREFILL_CHUNK:-16384}"
-SPEC_CAP="${SPEC_CAP:-256}"
-SPEC_BUDGET="${SPEC_BUDGET:-96}"
+if [ "${MAX_CONCURRENCY}" -ge 48 ]; then
+  _DEFAULT_SPEC_CAP=320
+  _DEFAULT_SPEC_BUDGET=112
+else
+  _DEFAULT_SPEC_CAP=256
+  _DEFAULT_SPEC_BUDGET=96
+fi
+SPEC_CAP="${SPEC_CAP:-${_DEFAULT_SPEC_CAP}}"
+SPEC_BUDGET="${SPEC_BUDGET:-${_DEFAULT_SPEC_BUDGET}}"
 IMAGE_CONCURRENCY="${IMAGE_CONCURRENCY:-8}"
 ROW_SHARD_PREFILL="${ROW_SHARD_PREFILL:-1}"
 ROW_SHARD_ATTENTION="${ROW_SHARD_ATTENTION:-1}"

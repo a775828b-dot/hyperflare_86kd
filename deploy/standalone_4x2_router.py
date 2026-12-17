@@ -536,6 +536,8 @@ def main() -> int:
     ap.add_argument("--ports", default=os.environ.get("HF_PORTS", "30001,30002"))
     ap.add_argument("--max-inflight", type=int, default=int(os.environ.get("MAX_INFLIGHT", "16")))
     ap.add_argument("--max-skew", type=int, default=int(os.environ.get("MAX_SKEW", "10")))
+    ap.add_argument("--max-entries", type=int, default=None,
+                    help="sticky prefix LRU capacity (default: env TF500_PROXY_STICKY_MAX_ENTRIES or 250000)")
     ap.add_argument("--api-key", default=os.environ.get("ROUTER_API_KEY", ""))
     ap.add_argument("--api-key-file", default=os.environ.get("ROUTER_API_KEY_FILE", ""))
     ap.add_argument("--probe-ttl-s", type=float, default=5.0)
@@ -564,6 +566,7 @@ def main() -> int:
     )
     router = dp.HyperFlareDualRouter(
         ports=ports,
+        max_entries=args.max_entries,
         max_inflight=args.max_inflight,
         max_skew=args.max_skew,
         miss_policy=args.miss_policy,

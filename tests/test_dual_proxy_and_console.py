@@ -1629,3 +1629,28 @@ def test_standalone_router_http11_keepalive_tcp_nodelay_chunked_sse_and_upstream
         backend.shutdown()
         backend.server_close()
 
+
+
+def test_sticky_lru_default_250k_and_env_override(monkeypatch):
+    monkeypatch.delenv("TF500_PROXY_STICKY_MAX_ENTRIES", raising=False)
+    r_default = dp.HyperFlareDualRouter(ports=(30001, 30002))
+    assert r_default.max_entries == 250_000
+    monkeypatch.setenv("TF500_PROXY_STICKY_MAX_ENTRIES", "300000")
+    r_env = dp.HyperFlareDualRouter(ports=(30001, 30002))
+    assert r_env.max_entries == 300_000
+    r_explicit = dp.HyperFlareDualRouter(ports=(30001, 30002), max_entries=50_000)
+    assert r_explicit.max_entries == 50_000
+
+
+def test_backend_mode_probe_single_port_tp8_label():
+    probe_tp8 = dp.BackendModeProbe(tp8_port=0, hf_ports=(30000,))
+    probe_tp8._probe_models = lambda port, auth_key=None: (port == 30000, "DeepSeek-V4.1-Flash-1214")
+    res_tp8 = probe_tp8.detect()
+    assert res_tp8["online"] is True
+    assert res_tp8["ports"] == [30000]
+    assert res_tp8["label"] == "HyperFlare · TP8"
+
+    probe_4x2 = dp.BackendModeProbe(tp8_port=0, hf_ports=(30001, 30002))
+    probe_4x2._probe_models = lambda port, auth_key=None: (port in (30001, 30002), "DeepSeek-V4.1-Flash-1214")
+    res_4x2 = probe_4x2.detect()
+    assert res_4x2["label"] == "HyperFlare · 4+4 (2/2)"
